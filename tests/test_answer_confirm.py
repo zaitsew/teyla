@@ -86,13 +86,14 @@ def test_claude_is_done_only_when_the_transcript_gains_the_text(world):
         return 0, "out"
     world.session = session
     r = answer.answer(ask(), "Keep 1.0", now=NOW, wait_s=0)
-    assert r == {"ok": True, "via": "claude-bg", "detail": "out", "id": "aaaa0001"}
+    assert r == {"ok": True, "via": "claude-bg", "detail": "out", "id": "aaaa0001", "closed": True}
     assert done()["aaaa0001"]["note"] == "answered in Teyla via claude-bg"
 
 
 def test_a_started_process_with_no_entry_is_not_confirmed_and_leaves_the_ask_open(world):
     r = answer.answer(ask(), "Keep 1.0", now=NOW, wait_s=0)
-    assert r == {"ok": True, "via": "claude-bg", "detail": "started, not confirmed yet", "id": "aaaa0001"}
+    assert r == {"ok": True, "via": "claude-bg", "detail": "started, not confirmed yet", "id": "aaaa0001",
+                 "closed": False}
     assert "aaaa0001" not in done()
 
 
@@ -105,13 +106,103 @@ def test_only_a_user_entry_after_the_start_counts(world):
     assert r["detail"] == answer.NOT_CONFIRMED and "aaaa0001" not in done()
 
 
-def test_a_copy_started_for_a_running_session_counts(world):
+COPY_SID = "d3feea42-2e8d-4b2f-bc15-55a23a040bd6"
+
+
+def running(world, monkeypatch, sid=CLAUDE_SID, **row):
+    """`claude agents --json` as the desktop app leaves it: every open session held by an idle interactive process."""
+    monkeypatch.setattr(answer, "claude_agents", lambda: [
+        {"pid": 10296, "cwd": str(world.work), "kind": "interactive", "sessionId": sid, "status": "idle", **row}])
+
+
+def test_an_answer_to_a_session_open_in_the_desktop_app_is_not_resumed_into_a_copy(world, monkeypatch):
+    """Ask 33110a0f, 2026-11-28: the desktop app held the session, `claude --bg --resume` started copy d3feea42,
+    the copy took the answer, Teyla marked it delivered, and the open session never got it."""
+    running(world, monkeypatch)
+    calls = []
+
+    def session(cmd, input_text=None, **kw):
+        calls.append(cmd)
+        if cmd[:2] == ["claude", "--bg"]:                   # what claude does for a running session
+            append(world.proj / f"{COPY_SID}.jsonl", claude_line("Push readme-eggs-v2 and merge its egg"))
+        return 0, ""
+    world.session = session
+    r = answer.answer(ask(), "Push readme-eggs-v2 and merge its egg", now=NOW, wait_s=0)
+    assert not any(c[:2] == ["claude", "--bg"] for c in calls)
+    assert calls == [["pbcopy"], ["open", "claude://claude.ai/epitaxy/local_x"]]
+    assert (r["ok"], r["via"], r["closed"]) == (True, "opened", False)
+    assert r["detail"] == answer.OPEN_DETAIL
+    assert "aaaa0001" not in done()                         # still open until the owner pastes it
+
+
+def test_a_running_session_answered_from_the_phone_needs_the_mac(world, monkeypatch):
+    running(world, monkeypatch)
+    calls = []
+    world.session = lambda cmd, **kw: (calls.append(cmd) or (0, ""))
+    r = answer.answer(ask(), "yes", now=NOW, wait_s=0, clipboard=False)
+    assert (r["ok"], r["detail"], r["closed"]) == (False, "needs the Mac", False)
+    assert calls == [] and "aaaa0001" not in done()
+
+
+def test_a_session_nobody_holds_is_resumed_in_place(world, monkeypatch):
+    running(world, monkeypatch, sid="99999999-8888-7777-6666-555555555555")        # another session is open
+    calls = []
+
     def session(cmd, **kw):
-        append(world.proj / "11111111-2222-3333-4444-555555555555.jsonl", claude_line("Keep 1.0"))
+        calls.append(cmd)
+        append(world.transcript, claude_line("yes"))
+        return 0, "out"
+    world.session = session
+    r = answer.answer(ask(), "yes", now=NOW, wait_s=0)
+    assert calls[0][:4] == ["claude", "--bg", "--resume", CLAUDE_SID]
+    assert (r["via"], r["closed"]) == ("claude-bg", True) and "aaaa0001" in done()
+
+
+def test_a_finished_background_copy_does_not_count_as_running(world, monkeypatch):
+    running(world, monkeypatch, kind="background", state="done")
+    assert answer.plan(ask(), "yes")[0]["via"] == "claude-bg"
+
+
+def test_when_claude_agents_cannot_be_read_the_session_counts_as_running(world, monkeypatch):
+    monkeypatch.setattr(answer, "claude_agents", lambda: None)
+    assert [s["via"] for s in answer.plan(ask(), "yes")] == ["opened"]
+
+
+def test_claude_agents_reads_the_json_list(monkeypatch):
+    rows = [{"sessionId": CLAUDE_SID, "kind": "interactive"}, "junk"]
+    monkeypatch.undo()                                       # the suite-wide stub; this test replaces subprocess instead
+    monkeypatch.setattr(answer.subprocess, "run", lambda *a, **k: answer.subprocess.CompletedProcess(
+        a[0], 0, stdout=json.dumps(rows), stderr=""))
+    assert answer.claude_agents() == [rows[0]]
+    monkeypatch.setattr(answer.subprocess, "run", lambda *a, **k: answer.subprocess.CompletedProcess(a[0], 1, "", "x"))
+    assert answer.claude_agents() is None
+
+    def missing(*a, **k):
+        raise FileNotFoundError("claude")
+    monkeypatch.setattr(answer.subprocess, "run", missing)
+    assert answer.claude_agents() is None
+
+
+def test_a_copy_that_takes_the_answer_is_reported_as_a_copy_not_as_the_session(world):
+    """The race: the session starts running between the check and the start."""
+    def session(cmd, **kw):
+        append(world.proj / f"{COPY_SID}.jsonl", claude_line("Keep 1.0"))
         return 0, "out"
     world.session = session
     r = answer.answer(ask(), "Keep 1.0", now=NOW, wait_s=0)
-    assert r["detail"] == "out" and "aaaa0001" in done()
+    assert (r["ok"], r["via"], r["closed"]) == (True, "claude-bg-copy", True)
+    assert "d3feea42" in r["detail"] and "did not get it" in r["detail"]
+    assert done()["aaaa0001"]["note"] == f"answered in Teyla via claude-bg-copy {COPY_SID}"
+
+
+def test_the_own_transcript_wins_over_a_copy(world):
+    def session(cmd, **kw):
+        append(world.proj / f"{COPY_SID}.jsonl", claude_line("Keep 1.0"))
+        append(world.transcript, claude_line("Keep 1.0"))
+        return 0, "out"
+    world.session = session
+    r = answer.answer(ask(), "Keep 1.0", now=NOW, wait_s=0)
+    assert (r["via"], r["closed"]) == ("claude-bg", True)
 
 
 def test_another_existing_session_in_the_project_does_not_confirm(world):

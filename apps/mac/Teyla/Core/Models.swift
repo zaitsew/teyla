@@ -1445,7 +1445,10 @@ struct StartupYCSummary: Decodable, Equatable, Sendable {
 }
 
 /// `teyla answer`, `teyla say` and `teyla dispatch` print `{ok, via, detail, id}`; `dispatch` adds
-/// `worktree` and `link`. `via` is `codex-queue`, `codex-resume`, `codex-exec`, `claude-bg` or `opened`.
+/// `worktree` and `link`. `via` is `codex-queue`, `codex-resume`, `codex-exec`, `claude-bg`, `claude-bg-copy`
+/// or `opened`. `teyla answer` adds `closed`: true only when the question was marked done. An answer that
+/// was copied for the owner to paste, or started and not confirmed yet, leaves it open (ask 33110a0f).
+/// A CLI that predates `closed` is read as before: closed when ok.
 struct AnswerResult: Decodable, Equatable, Sendable {
     var ok: Bool
     var via: String
@@ -1453,16 +1456,19 @@ struct AnswerResult: Decodable, Equatable, Sendable {
     var id: String
     var worktree: String
     var link: String
+    var closed: Bool
 
-    enum CodingKeys: String, CodingKey { case ok, via, detail, id, worktree, link }
+    enum CodingKeys: String, CodingKey { case ok, via, detail, id, worktree, link, closed }
 
-    init(ok: Bool, via: String, detail: String = "", id: String = "", worktree: String = "", link: String = "") {
+    init(ok: Bool, via: String, detail: String = "", id: String = "", worktree: String = "", link: String = "",
+         closed: Bool? = nil) {
         self.ok = ok
         self.via = via
         self.detail = detail
         self.id = id
         self.worktree = worktree
         self.link = link
+        self.closed = closed ?? ok
     }
 
     init(from decoder: Decoder) throws {
@@ -1473,6 +1479,7 @@ struct AnswerResult: Decodable, Equatable, Sendable {
         id = c.lenient(.id, "")
         worktree = c.lenient(.worktree, "")
         link = c.lenient(.link, "")
+        closed = c.lenient(.closed, ok)
     }
 }
 

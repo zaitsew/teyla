@@ -76,6 +76,22 @@ final class ModelDecodingTests: XCTestCase {
         let result = try JSONDecoder().decode(AnswerResult.self, from: data)
         XCTAssertTrue(result.ok)
         XCTAssertEqual(Format.sentLine(via: result.via), "Sent to the session via claude-bg")
+        XCTAssertTrue(result.closed, "a CLI that predates `closed` reads as before: closed when ok")
+    }
+
+    /// Ask 33110a0f: the answer went to a copy of the session and the card vanished. A result that leaves the
+    /// question open must keep the card.
+    func testAnswerResultThatLeavesTheQuestionOpen() throws {
+        let opened = try JSONDecoder().decode(AnswerResult.self, from: Data(
+            #"{"ok": true, "via": "opened", "detail": "pasted", "id": "33110a0f", "closed": false}"#.utf8))
+        XCTAssertTrue(opened.ok)
+        XCTAssertFalse(opened.closed)
+        XCTAssertTrue(Format.pendingLine(via: opened.via, detail: opened.detail).hasPrefix("Copied to the clipboard"))
+        XCTAssertEqual(Format.pendingLine(via: "claude-bg", detail: "started, not confirmed yet"),
+                       "Sent, not confirmed in the session yet. This question stays until the answer shows there.")
+        XCTAssertEqual(Format.sentLine(via: "claude-bg-copy", detail: "a copy took it"), "a copy took it")
+        XCTAssertTrue(AnswerResult(ok: true, via: "sample").closed)
+        XCTAssertFalse(AnswerResult(ok: true, via: "opened", closed: false).closed)
     }
 
     func testFormatting() {

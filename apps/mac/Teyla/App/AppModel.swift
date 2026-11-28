@@ -459,7 +459,11 @@ final class AppModel {
         Task {
             do {
                 let result = try await cli.answer(id: ask.id, text: trimmed)
-                finish(ask, message: Format.sentLine(via: result.via))
+                if result.closed {
+                    finish(ask, message: Format.sentLine(via: result.via, detail: result.detail))
+                } else {
+                    keepOpen(ask, note: Format.pendingLine(via: result.via, detail: result.detail))
+                }
             } catch {
                 cards[ask.id] = .failed(error.localizedDescription)
             }
@@ -803,6 +807,13 @@ final class AppModel {
     }
 
     private func finish(_ ask: Ask, message: String) { finish(id: ask.id, message: message) }
+
+    /// The answer left the question open (copied for the owner to paste, or not confirmed in the session yet):
+    /// the card stays, with its buttons, and says what happened until the question leaves the list.
+    private func keepOpen(_ ask: Ask, note: String) {
+        cards[ask.id] = nil
+        notes[ask.id] = note
+    }
 
     /// Show the confirmation line for a moment, then remove the card.
     private func finish(id: String, message: String) {

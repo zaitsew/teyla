@@ -123,6 +123,17 @@ enum Format {
         }
     }
 
+    /// The note on a card whose answer left the question open (`closed` false).
+    static func pendingLine(via: String, detail: String) -> String {
+        if via == "opened" {
+            return "Copied to the clipboard and opened the session. Paste it there; this question stays until it lands."
+        }
+        if detail == "started, not confirmed yet" {
+            return "Sent, not confirmed in the session yet. This question stays until the answer shows there."
+        }
+        return detail.isEmpty ? "Not delivered yet; this question stays open." : "Not delivered yet: \(detail)"
+    }
+
     /// The line under a started task (`teyla dispatch`).
     static func startedLine(via: String, worktree: String) -> String {
         let how = via == "fixture" ? "Started (preview only, nothing was started)"
@@ -131,9 +142,10 @@ enum Format {
     }
 
     /// The line under a delivered answer.
-    static func sentLine(via: String) -> String {
+    static func sentLine(via: String, detail: String = "") -> String {
         switch via {
         case "opened": return "Copied to the clipboard and opened the session"
+        case "claude-bg-copy": return detail.isEmpty ? "A background copy took it, not the open session" : detail
         case "fixture": return "Sent (preview only, nothing was delivered)"
         case "sample": return "Sample: nothing was sent"
         case "": return "Sent to the session"
