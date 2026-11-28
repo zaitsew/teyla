@@ -417,8 +417,8 @@ def test_china_available_prints_one_line_with_the_fix(tmp_path, monkeypatch, cap
     lines = cap.out.strip().splitlines()
     assert len(lines) == 1 and lines[0].startswith("app-a  ")
     assert "CHN" in lines[0] and "POLICY \u00a715" in lines[0] and "exclude CHN" in lines[0] and "app-wide" in lines[0]
-    assert [c[1:] for c in calls] == [["availability", "--bundle-id", "com.example.a", "--json"],
-                                      ["availability", "--bundle-id", "com.example.b", "--json"]]
+    assert sorted(c[1:] for c in calls) == [["availability", "--bundle-id", "com.example.a", "--json"],   # run in
+                                            ["availability", "--bundle-id", "com.example.b", "--json"]]   # parallel
 
 
 def test_china_excluded_is_silent(tmp_path, monkeypatch, capsys):
