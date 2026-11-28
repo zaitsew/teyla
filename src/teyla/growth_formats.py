@@ -18,6 +18,8 @@ from __future__ import annotations
 import re
 import urllib.parse
 
+from . import growth_angles as angles
+
 # --- formats --------------------------------------------------------------------------------------------------------
 
 NEW = ("wow-use-case", "case-study", "week-results", "ai-native", "prediction", "viral-remix", "inadviser-verdict", "research-note")
@@ -179,6 +181,8 @@ CTA_BRIEF = {
                     "first_comment is one short line inviting the reader to early access, with no link: the code adds it.",
     "talk": "CTA: the last line of the body is one invitation: tell me about your team, let's talk. Never mention hiring, a job search, a role or an employer. No link.",
     "follow": "CTA: the last line of the body is one invitation to follow for the next one. No link, no other ask.",
+    "angle": "CTA: the product's link. The post may end with one plain sentence that points to the product. "
+             "first_comment is one short line about the angle's promise, with no link: the code adds the tagged link. No link in the body.",
     "research": "CTA: join the research. The body may end with one plain sentence inviting the reader to join the research. "
                 "first_comment is one short line about what the research asks, with no link: the code adds the form link. Never write 'comment X to get access'.",
 }
@@ -218,6 +222,12 @@ def resolve(item: dict, cfg: dict, reg: dict | None = None) -> dict:
     kind = CTA_BY_FORMAT.get(fmt, "none")
     channel = item.get("platform", "")
     out = dict(kind=kind, link="", handles=list(item.get("tags") or []), hold="", note="")
+    if item.get("angle") and kind in angles.CTA_KINDS:
+        url = angles.link(cfg, item.get("product") or "", item["angle"])
+        if url:
+            out.update(kind="angle", link=url)
+            return out
+        out["note"] = f"angle {item['angle']} of {item.get('product') or '?'} is not in the growth config: no angle link"
     if kind == "early-access":
         pid = item.get("product") or ""
         slug = early_slug(pid)
@@ -283,7 +293,7 @@ def findings(item: dict, text: str, hook: str = "", script: str = "") -> list[di
     out = []
     if item.get("format") == "week-results":
         out += _week_numbers(item, "\n".join([body, str(item.get("first_comment") or "")]))
-    if kind in ("early-access", "research") and cta.get("link") and _URL.search(body):
+    if kind in ("early-access", "research", "angle") and cta.get("link") and _URL.search(body):
         out.append(_f("cta-link", "the link goes in the first comment, never in the post body; remove it from the body"))
     if kind == "founder-question":
         if _MEET.search(body):
