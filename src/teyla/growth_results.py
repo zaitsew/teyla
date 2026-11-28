@@ -329,11 +329,13 @@ def remote_command(src: dict, tag: str, since_ts: int) -> str:
 def _read_log_files(container: str, log: str) -> str:
     """The shell text that prints a rolled log file inside the container, oldest first: the compressed closed files,
     the closed files not compressed yet, then the live one. All of them are read whatever the window (`merge_days`
-    drops earlier days). Any file that does not read, the live one included, makes the whole read fail."""
-    stem = log[:-len(".log")]
-    script = (f'for f in {stem}-*.log.gz {stem}-*.log {log}; do '
-              f'if [ ! -e "$f" ]; then [ "$f" != {log} ] && continue; exit 1; fi; '
-              'case "$f" in *.gz) gzip -dc "$f" || exit 1;; *) cat "$f" || exit 1;; esac; done')
+    drops earlier days). Any file that does not read, the live one included, makes the whole read fail, and so does
+    a rotation while reading: the folder must hold the same files, by name and inode, before and after."""
+    stem, folder = log[:-len(".log")], log.rsplit("/", 1)[0] or "/"
+    script = (f'before=$(ls -i {folder}) || exit 1; '
+              f'for f in {stem}-*.log.gz {stem}-*.log {log}; do case "$f" in *"*"*) continue;; '
+              '*.gz) gzip -dc "$f" || exit 1;; *) cat "$f" || exit 1;; esac; done; '
+              f'[ "$before" = "$(ls -i {folder})" ] || exit 1')
     return f"docker exec {container} sh -c '{script}' 2>/dev/null"
 
 

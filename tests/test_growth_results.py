@@ -367,6 +367,25 @@ def test_a_log_file_that_does_not_read_is_not_zero_visits(tmp_path, broken):
         r.split_answer(run_log_read(tmp_path, tmp_path / "access.log"))
 
 
+@pytest.mark.parametrize("action", ["rotate", "compress"])
+def test_a_rotation_during_the_read_counts_nothing(tmp_path, action):
+    """The fake `cat` moves a file away while it reads, as the server's rotation or compression does."""
+    folder = tmp_path / "logs"
+    folder.mkdir()
+    closed, live = folder / "access-2026-12-02T00-00-00.000-time.log", folder / "access.log"
+    closed.write_text('{"ts":2.5,"m":"partner-plan"}\n')
+    live.write_text('{"ts":3.5,"m":"partner-plan"}\n')
+    move = (f'mv {live} {folder}/access-2026-12-03T00-00-00.000-time.log; : > {live}' if action == "rotate"
+            else f'mv {closed} {closed}.gz')
+    cat = tmp_path / "cat"
+    cat.write_text(f'#!/bin/sh\n[ -e {tmp_path}/done ] || {{ : > {tmp_path}/done; /bin/cat "$1"; {move}; exit 0; }}\n'
+                   'exec /bin/cat "$@"\n')
+    cat.chmod(0o755)
+    with pytest.raises(growth.GrowthError):
+        r.split_answer(run_log_read(tmp_path, live))
+    assert (tmp_path / "done").exists()
+
+
 @pytest.mark.parametrize("log", ['"/var/log/a b.log"', '"relative.log"', '"/data/../etc/x.log"', "\"/data/a'.log\"",
                                  '"/data/access.txt"', '""', '"/data/access.log\\n"'])
 def test_a_log_path_that_could_reach_the_shell_is_refused(store, log):
