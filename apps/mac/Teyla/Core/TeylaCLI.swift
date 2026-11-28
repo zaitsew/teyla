@@ -1,15 +1,7 @@
 import Foundation
 
-private final class DataBox: @unchecked Sendable {
-    private let lock = NSLock()
-    private var stored = Data()
-    var data: Data {
-        get { lock.lock(); defer { lock.unlock() }; return stored }
-        set { lock.lock(); stored = newValue; lock.unlock() }
-    }
-}
-
-/// Runs the Teyla CLI. With `TEYLA_STATE_FIXTURE` set, state is read from that JSON file and
+/// Runs the Teyla CLI through a `CommandTransport`: a child process in the full app, the `teyla bridge` agent in the
+/// sandboxed store build. With `TEYLA_STATE_FIXTURE` set, state is read from that JSON file and
 /// every write (answer, say, dispatch, relay, snooze, done) is simulated, so a preview never touches a real session.
 actor TeylaCLI: TeylaBackend {
     private let env: [String: String]
@@ -26,17 +18,14 @@ actor TeylaCLI: TeylaBackend {
     private let attentionFixtureURL: URL?
     private let consoleFixtureURL: URL?
     private let ycFixtureURL: URL?
-    /// The file the owner picked with "Choose…", and what a login shell finds. Injected so a test never runs the real ones.
-    private let chosen: @Sendable () -> String?
-    private let shellPath: @Sendable () -> String?
+    private let transport: any CommandTransport
 
-    init(env: [String: String] = ProcessInfo.processInfo.environment, home: String = NSHomeDirectory(),
-         chosen: @escaping @Sendable () -> String? = { TeylaBinary.chosenPath() },
-         shellPath: @escaping @Sendable () -> String? = { TeylaBinary.loginShellPath() }) {
+    /// The designated initializer. The full app's `init(env:home:chosen:shellPath:)` (ProcessTransport.swift) builds a
+    /// `ProcessTransport`; the store build passes a `BridgeTransport`.
+    init(env: [String: String], home: String, transport: any CommandTransport) {
         self.env = env
         self.home = home
-        self.chosen = chosen
-        self.shellPath = shellPath
+        self.transport = transport
         if let path = env["TEYLA_STATE_FIXTURE"], !path.isEmpty {
             fixtureURL = URL(fileURLWithPath: (path as NSString).expandingTildeInPath)
         } else {
@@ -67,13 +56,13 @@ actor TeylaCLI: TeylaBackend {
     }
 
     /// Where `teyla` is, or nil. A fixture preview answers "found" without looking, unless `TEYLA_PREVIEW_NO_BINARY` is set.
-    func binaryPath() -> String? {
+    func binaryPath() async -> String? {
         if fixtureURL != nil && env["TEYLA_PREVIEW_NO_BINARY"] == nil { return "fixture" }
-        return TeylaBinary.locate(env: env, home: home, chosen: chosen(), shellPath: shellPath)
+        return await transport.binaryPath()
     }
 
     /// "Check again": the login shell is asked afresh.
-    nonisolated func forgetBinary() { TeylaBinary.forgetShellAnswer() }
+    nonisolated func forgetBinary() { transport.forget() }
 
     nonisolated var usesFixture: Bool { fixtureURL != nil }
 
@@ -199,9 +188,7 @@ actor TeylaCLI: TeylaBackend {
     /// command runs; a preview has none.
     func consoleCached() async -> ConsoleReport? {
         guard fixtureURL == nil else { return nil }
-        let base = (env["TEYLA_HOME"].map { ($0 as NSString).expandingTildeInPath }) ?? (home as NSString).appendingPathComponent(".teyla")
-        let url = URL(fileURLWithPath: (base as NSString).appendingPathComponent("console-cache.json"))
-        guard let data = try? Data(contentsOf: url) else { return nil }
+        guard let data = (try? await transport.readFile("console-cache.json")) ?? nil else { return nil }
         return try? ConsoleReport.decode(data)
     }
 
@@ -215,8 +202,17 @@ actor TeylaCLI: TeylaBackend {
             }
             return GrowthDrafts.Read(drafts: boxes.compactMap(\.value), skipped: boxes.filter { $0.value == nil }.count)
         }
-        let folder = GrowthDrafts.directory(home: home, env: env)
-        return try await Task.detached { try GrowthDrafts.read(directory: folder) }.value
+        let names = try await transport.listFiles("growth/items").filter { $0.hasSuffix(".json") }.sorted()
+        let transport = self.transport
+        let files = await withTaskGroup(of: (String, Data?).self) { group in
+            for name in names {
+                group.addTask { (name, (try? await transport.readFile("growth/items/\(name)")) ?? nil) }
+            }
+            var all: [(name: String, data: Data?)] = []
+            for await (name, data) in group { all.append((name, data)) }
+            return all.sorted { $0.name < $1.name }
+        }
+        return GrowthDrafts.parse(files: files)
     }
 
     /// The sale attempts per product, from the growth ledger; a preview reads `ledger.v1.jsonl` beside the state sample.
@@ -227,8 +223,8 @@ actor TeylaCLI: TeylaBackend {
             }
             return SaleLedger.parse(text)
         }
-        let file = SaleLedger.file(home: home, env: env)
-        return try await Task.detached { try SaleLedger.read(file: file) }.value
+        guard let data = try await transport.readFile("growth/ledger.jsonl") else { return SaleLedger.Read(byProduct: [:], skipped: 0) }
+        return SaleLedger.parse(String(decoding: data, as: UTF8.self))
     }
 
     /// The activity graph. A `teyla` without `growth activity` exits 2 with "invalid choice" or "unrecognized", which reads as
@@ -312,9 +308,13 @@ actor TeylaCLI: TeylaBackend {
             config.path = "~/.teyla/config.toml"
             return config
         }
-        let file = ConfigFile.file(home: home, env: env)
-        let homePath = home
-        return try await Task.detached { try ConfigFile.read(file: file, home: homePath) }.value
+        let shown = transport.homeLabel + "/config.toml"
+        guard let data = try await transport.readFile("config.toml") else {
+            return TeylaConfig(path: shown, exists: false, values: [:], unread: 0)
+        }
+        var config = ConfigFile.parse(String(decoding: data, as: UTF8.self))
+        config.path = shown
+        return config
     }
 
     /// One command of the Tools page. Whatever the report printed, only a command on the allow-list is run;
@@ -565,76 +565,9 @@ actor TeylaCLI: TeylaBackend {
 
     // MARK: Process
 
-    struct Output: Sendable {
-        var status: Int32
-        var stdout: Data
-        var stderr: Data
-        var stderrText: String { String(decoding: stderr, as: UTF8.self) }
-    }
-
-    private func childEnvironment() -> [String: String] {
-        var e = env
-        // A Finder-launched app has a bare PATH, but `teyla answer` needs `claude` and `codex`.
-        let extra = ["\(home)/.local/bin", "/opt/homebrew/bin", "/usr/local/bin", "/usr/bin", "/bin"]
-        let existing = (e["PATH"] ?? "").split(separator: ":").map(String.init)
-        e["PATH"] = (extra + existing.filter { !extra.contains($0) }).joined(separator: ":")
-        return e
-    }
+    typealias Output = CommandOutput
 
     private func run(_ args: [String], timeout: TimeInterval, stdin: Data? = nil) async throws -> Output {
-        guard let bin = TeylaBinary.locate(env: env, home: home, chosen: chosen(), shellPath: shellPath) else {
-            throw TeylaError.binaryNotFound
-        }
-        let environment = childEnvironment()
-        return try await withCheckedThrowingContinuation { (cont: CheckedContinuation<Output, Error>) in
-            DispatchQueue.global(qos: .userInitiated).async {
-                let process = Process()
-                process.executableURL = URL(fileURLWithPath: bin)
-                process.arguments = args
-                process.environment = environment
-                let inPipe = stdin == nil ? nil : Pipe()
-                process.standardInput = inPipe ?? FileHandle.nullDevice
-                let outPipe = Pipe()
-                let errPipe = Pipe()
-                process.standardOutput = outPipe
-                process.standardError = errPipe
-                do { try process.run() } catch {
-                    cont.resume(throwing: error)
-                    return
-                }
-                if let inPipe, let stdin {
-                    // Written off this thread so a long text cannot fill the pipe and stall the read below.
-                    // A child that exits early closes the pipe; the write then fails quietly instead of raising SIGPIPE.
-                    signal(SIGPIPE, SIG_IGN)
-                    DispatchQueue.global().async {
-                        try? inPipe.fileHandleForWriting.write(contentsOf: stdin)
-                        try? inPipe.fileHandleForWriting.close()
-                    }
-                }
-                let timedOut = DataBox()
-                let killer = DispatchWorkItem {
-                    timedOut.data = Data([1])
-                    process.terminate()
-                }
-                DispatchQueue.global().asyncAfter(deadline: .now() + timeout, execute: killer)
-                // Drain stderr on its own thread so a chatty child cannot fill the pipe and stall.
-                let errBox = DataBox()
-                let group = DispatchGroup()
-                group.enter()
-                DispatchQueue.global().async {
-                    errBox.data = errPipe.fileHandleForReading.readDataToEndOfFile()
-                    group.leave()
-                }
-                let outData = outPipe.fileHandleForReading.readDataToEndOfFile()
-                process.waitUntilExit()
-                group.wait()
-                killer.cancel()
-                if !timedOut.data.isEmpty {
-                    cont.resume(throwing: TeylaError.timedOut)
-                } else {
-                    cont.resume(returning: Output(status: process.terminationStatus, stdout: outData, stderr: errBox.data))
-                }
-            }
-        }
+        try await transport.run(args, timeout: timeout, stdin: stdin)
     }
 }

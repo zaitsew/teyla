@@ -91,6 +91,10 @@ struct StoreSetupView: View {
                 }
                 .frame(maxWidth: Space.readingWidth)
 
+                BridgeCard()
+                Text("Or read the relay folder")
+                    .font(Typo.cardTitle)
+                    .foregroundStyle(Palette.textSecondary)
                 if store.hasKey && !store.hasFolder {
                     folderPrompt(store)
                 } else {
@@ -314,6 +318,7 @@ struct StoreSettingsSection: View {
 
     var body: some View {
         let store = model.store
+        BridgeSettingsSection()
         Section("Mac") {
             switch store.mode {
             case .sample:

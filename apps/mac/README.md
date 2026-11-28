@@ -30,11 +30,34 @@ a first launch copies the settings kept under the old id `com.zaitsew.teyla` (se
 | Target | Bundle id | For |
 |---|---|---|
 | `Teyla` | `com.zaitsew.teyla.local` | The full app `install.sh` installs: runs the `teyla` command, not sandboxed. |
-| `TeylaStore` | `com.zaitsew.teyla` | The Mac App Store and TestFlight build: App Sandboxed, reads the signed relay folder like the iPhone app, no command line. Version 0.32.0, build 2. |
+| `TeylaStore` | `com.zaitsew.teyla` | The Mac App Store and TestFlight build, named Teyla: App Sandboxed. Connected to the `teyla bridge` agent it is the full app (every section); without the bridge it reads the signed relay folder like the iPhone app. Build 6. |
 
-The store build's design is in [`docs/APP.md`](../../docs/APP.md#the-store-build-mac-app-store-and-testflight). It has no
-network access; its entitlements are `app-sandbox`, `files.user-selected.read-write`, `files.bookmarks.app-scope`
-and `device.audio-input` (`Teyla/TeylaStore.entitlements`). Without a paired Mac it shows "Connect Teyla on this Mac":
+### How the TestFlight build connects (the full app, through `teyla bridge`)
+
+A sandboxed app cannot run the `teyla` command (a child process inherits the sandbox). The `teyla bridge` agent runs it
+instead, under launchd as you, and the app asks it over `http://127.0.0.1:47321` (loopback only):
+
+```sh
+teyla bridge install      # once: writes and loads the launchd agent com.zaitsew.teyla.bridge
+```
+
+1. Open Teyla from TestFlight. The first screen says "Connect to the teyla CLI on this Mac". If the agent is not running
+   it shows the command above with Copy and Retry (the app also looks again every 10 s).
+2. Press **Connect**. The agent shows a macOS dialog "Teyla for Mac wants to run teyla commands on this Mac. Code 123456."
+   Click **Allow**. With no dialog (no GUI session), run `teyla bridge pending` and `teyla bridge approve <code>`.
+3. The token the agent issues is kept in your login keychain (service `com.zaitsew.teyla.bridge`, account
+   `bridge-token`); the agent keeps only its hash. Today, Decisions, Growth, Money, Operations, Tools, Notes, the YC sheet,
+   product editing, New task and the iPhone relay switch then work as in the full app. The window re-reads every 30 s while it is on screen.
+4. `teyla bridge revoke` (or a 401) makes the app forget the token and show Connect again. A call the agent refuses
+   shows the agent's own message. `Core/TeylaCLI.swift` runs over a `CommandTransport`: `ProcessTransport` in the full
+   app, `BridgeTransport` here (`Core/BridgeTransport.swift`). The agent's allow-list of commands and readable files is
+   the list this app uses (`teyla bridge` docs); the console cache `console-cache.json` is not on it, so the first paint waits for the command.
+
+Without the agent the app still works as a relay-folder client (below), with a banner that offers the bridge.
+
+The store build's design is in [`docs/APP.md`](../../docs/APP.md#the-store-build-mac-app-store-and-testflight). Its
+entitlements are `app-sandbox`, `network.client` (loopback to the bridge only), `files.user-selected.read-write`,
+`files.bookmarks.app-scope` and `device.audio-input` (`Teyla/TeylaStore.entitlements`). Without the bridge or a paired Mac it shows "Connect Teyla on this Mac":
 "Copy command and open Terminal" (one paste: `uv tool install … && teyla relay connect`), "Let your coding agent do it",
 "See a sample", and "Connect by hand" for the manual steps. `teyla relay connect` hands the key to the app as a
 `teyla-pair:v1:<key>` link (only the `TeylaStore` target registers the `teyla-pair` scheme), and the folder panel then opens
