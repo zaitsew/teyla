@@ -150,3 +150,17 @@ def test_results_list_every_configured_tag(env):
     assert [c["tag"] for c in rep["campaigns"]] == ["one-way", "three-way", "two"]
     assert R.report(store, "beta")["campaigns"] == []
     assert "no numbers yet" in R.render_report(rep)
+
+
+def test_an_unparsable_landing_is_reported_not_raised():
+    cfg, errors = raw_cfg('[[angle]]\nproduct = "beta"\nname = "broken"\nlanding = "https://[invalid/get"')
+    assert cfg["angles"] == [] and "`landing`" in errors[0]
+
+
+def test_a_drafted_item_keeps_its_angle(env):
+    store, cfg = make(extra=ANGLES)
+    m = master(store)
+    m["body"] = "Already drafted."
+    store.save(m, NOW)
+    with pytest.raises(growth.GrowthError, match="already drafted"):
+        growth.set_angle(store, cfg, m["id"], "two-way", NOW)

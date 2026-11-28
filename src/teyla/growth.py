@@ -2290,6 +2290,8 @@ def set_angle(store: Store, cfg: dict, item_id: str, name: str, now: float) -> d
     it = store.get(item_id)
     if not it:
         raise GrowthError(f"no item {item_id}")
+    if it.get("body"):
+        raise GrowthError(f"{item_id} is already drafted: its link would keep the old angle. Set the angle on the idea, or reject and plan again")
     if name == "none":
         it.pop("angle", None)
     else:

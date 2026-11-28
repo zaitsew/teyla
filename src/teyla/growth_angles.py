@@ -49,7 +49,10 @@ def parse(raw: dict) -> tuple[list[dict], dict[str, dict], list[str]]:
         if (product, name) in seen or (product, tag) in tags:
             errors.append(f"{label}: the name and the tag must be unique within a product")
             continue
-        p = urllib.parse.urlsplit(landing)
+        try:
+            p = urllib.parse.urlsplit(landing)
+        except ValueError:
+            p = urllib.parse.urlsplit("")
         if p.scheme != "https" or not p.netloc or p.query or p.fragment:
             errors.append(f"{label}: `landing` must be an https address with no query")
             continue
