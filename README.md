@@ -114,7 +114,7 @@ A *product* is a repo, or a few, that you ship as one thing. `teyla product init
 ## Go-to-market
 
 - `teyla gtm` is the cockpit for getting users, customers and conversations: what waits for your approval, replies to answer, today's posts and approaches against your target, and this week's outcomes per goal. `teyla gtm week` is the weekly review. Goals live in `~/.teyla/gtm/goals.toml` (`teyla gtm init` writes an example). [GTM.md](docs/GTM.md) has the contract.
-- `teyla growth` is the content factory. It finds ideas in what you shipped, plans a slot per network per day, and drafts posts for you to approve. `teyla growth publish` posts an approved item to a network you connected; nothing is posted without your approval. `teyla growth activity` is the graph of every post, comment, email and meeting. [GROWTH.md](docs/GROWTH.md) has the detail.
+- `teyla growth` is the content factory. It finds ideas in what you shipped, plans daily slots and drafts posts. `teyla growth publish` posts only what you approved, to networks you connected. `teyla growth activity` graphs your posts, comments, emails and meetings. `teyla growth result` records what a post brought. [GROWTH.md](docs/GROWTH.md) has the detail.
 
 ## One policy for every agent
 

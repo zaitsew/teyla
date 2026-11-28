@@ -400,6 +400,68 @@ at once; `--day` backdates a row by up to 7 days.
 Run from an agent session, the row carries `by: agent`: it is *claimed*, shown as a count beside the product, and counts
 for nothing until you log it yourself. A product with `type = personal` is not for sale, so it is never "not tried yet".
 
+## Results
+
+What a post and a campaign brought. Every number is a running total as of its date: you read it, or Teyla counted it
+in the product's own web server log. An unknown number stays absent, never 0, and nothing is estimated.
+
+```
+teyla growth published g1201-abcd URL                  # first: only a published item has results
+teyla growth result g1201-abcd views=900 saves=8 replies=1 visits=14 --date 2026-12-08
+teyla growth result tag:partner-plan --product myapp visits=40 installs=5 first_plans=2 returns=1
+teyla growth visits partner-plan --product myapp       # count tagged visits in the web server log
+teyla growth results [--product P] [--sync] [--json]   # each post and tag with its numbers and bases
+```
+
+Names: `views`, `saves`, `replies` (only a person you can name), `visits`, `installs`, `first_plans`, `returns`,
+`denominator` (the base when the platform shows no views, for example reach). `NAME=none` removes a wrong number.
+The same date merges; `--date` is the day you read the numbers, not before the publish day and not in the future.
+An entry from an agent session is stored with the source `manual-agent`.
+
+The funnel is `visits` of views, `installs` of visits, `first_plans` of installs, `returns` of first plans. A ratio uses
+two numbers of one date only; older numbers are listed apart.
+
+**Hook cards.** An item's numbers go to the closed hook cards it cites (`playbook_cards`) as one `results[]` row per
+item: the newest reading that has views or a `denominator`, with that day's numbers only. A newer reading replaces the
+row. A card that is still `seen`, `candidate` or `trial` takes no results (the card check refuses them): the numbers wait
+on the item, and `teyla growth results --sync` writes them once the card is closed. Commit the changed cards in the
+playbook's repo. `first_plans` and `returns` are not card fields; they stay on the item or tag.
+
+**A tag is a campaign, not a post.** One bio link serves every reel, so its visits cannot be assigned to one of them.
+`tag:TAG` numbers live in `~/.teyla/growth/campaigns.json` and never reach a card. To measure one post, give its link a
+tag of its own, or type what the platform shows for that post.
+
+### Tagged visits from the web server log
+
+A product whose site runs behind Caddy with a JSON access log in Docker needs one row in
+`~/.teyla/growth/config.toml`. It is off until you add the row:
+
+```toml
+[[visits]]
+product = "myapp"
+host = "app.example.com"        # the site whose visits count
+ssh = "deploy@web.example.com"  # your own server; key login only
+container = "caddy"             # default
+param = "ref"                   # default: the tagged link is https://app.example.com/?ref=TAG
+```
+
+Check your privacy policy first: counting visits is a new use of the log.
+
+A visit is one client (address and user agent) on one local day that loaded a page of `host` with `param=TAG` (GET,
+200 or 304). Link previews, crawlers and scripts are skipped and counted apart. Your own test taps count, and a browser
+that serves the page from its own cache is not seen. The log lines are counted in memory; only daily counts are saved.
+The first pull counts 28 days back (`--since` moves the start earlier). Docker drops the log when the container is
+recreated, so pull at least weekly during a campaign: a counted day is never lowered by a shorter log, and a window the
+log does not cover is printed as a lower bound. So is a day the log lost part of when both pulls saw visits on it: no
+addresses are kept, so the two sets cannot be joined. A log read that fails counts nothing. `--dry` prints the remote
+command and sends nothing.
+
+### Installs and store numbers
+
+Teyla reads no store analytics yet. Read installs by campaign in App Store Connect (Analytics, with a campaign token on
+the store link) and type them as `installs=`. The App Analytics Reports API is free but needs an API key with a role that
+may request reports; a release key can answer 403. First useful plan and return come from the product's own usage probe.
+
 ## Activity
 
 `teyla growth activity [--weeks N] [--json]` draws a GitHub-style graph of your marketing and sales activity: any post,

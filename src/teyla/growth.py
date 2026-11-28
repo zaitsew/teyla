@@ -12,6 +12,8 @@
     teyla growth connect NET | publish  OAuth for LinkedIn, Threads, Instagram, YouTube; post approved items
     teyla growth engage [done N]        20 posts a day worth your reply, from your targets file
     teyla growth sale-attempts | log    posts, marketing and ICP meetings per product, from the ledger
+    teyla growth result | results       views, saves, replies, visits, installs per post or tag; hook cards get them
+    teyla growth visits TAG             count a tagged link in the product's own web server log (ssh)
     teyla growth ride | ingest | cut    the episode: question and clock, footage, a captioned vertical in review
     teyla growth daily                  harvest, trends, plan, draft in order (the opt-in 06:30 agent runs it)
     teyla growth outreach | doctor
@@ -38,7 +40,7 @@ import time
 import tomllib
 import urllib.parse
 
-from . import corrections, growth_engage, growth_formats as formats, growth_publish, net, playbook, registry, state, voice
+from . import corrections, growth_engage, growth_formats as formats, growth_publish, growth_results, net, playbook, registry, state, voice
 
 KINDS = ("post", "thread", "clip", "carousel", "episode")
 FORMATS = ("true-vibe-coding", "spec-product", "worklog", "lesson", "reaction", "product-spotlight") + formats.NEW + formats.NEW
@@ -2605,6 +2607,8 @@ def register(sp):
     a.add_argument("--allow-network", action="store_true", help="safe mode: allow the token calls for this one run")
 
     growth_engage.register(g)
+
+    growth_results.register(g)
 
     a = g.add_parser("sale-attempts", help="per product: posts, marketing, ICP meetings; zero is 'not tried yet'")
     a.set_defaults(fn=cmd_attempts)

@@ -73,6 +73,7 @@ ALLOWED = {
     "growth.py": {37, 38, 39, 40, 41, 44},
     "growth_publish.py": {46, 47, 48, 49},
     "growth_engage.py": {50, 51},
+    "growth_results.py": {63},
     "freshness.py": {52},
     "taste_capture.py": {53, 54, 55},
     "pr_size_gate.py": {61},

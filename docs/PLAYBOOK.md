@@ -70,15 +70,13 @@ whole. A card becomes a `candidate` only when a product already shows the proble
 
 ## Results for hook cards
 
-A later lane will write `results[]` back to hook cards. Today growth stores no views, likes, replies or clicks per item.
-What exists, in `~/.teyla/growth/` (never in git):
+`teyla growth result <item> views=... saves=... replies=... visits=...` records what a published item brought and writes
+it to the hook cards the item cites ([GROWTH.md](GROWTH.md), Results).
 
-- `items/<id>.json` holds `published_url`, `published_at`, `published_by`, `platform`, `language`, `product`, `format`,
-  `playbook_cards` and an empty `results` object that nothing writes yet.
-- `ledger.jsonl` holds `published` rows (`id`, `product`, `platform`, `language`, `url`) and `attempt` rows of kind
-  `response` (someone answered; `product`, `day`, `n`, `note`). These are counts for the owner's own log, not per-post
-  metrics.
-
-So the write-back needs a source for the numbers (the owner's entry or a platform read) before it can fill a card's
-`results[]` (`growth_item` = the item id, `denominator`, `views`, `saves`, `named_replies`, `visits`, `installs`).
-The link is ready: `items/<id>.json` `playbook_cards` names the hook card, and `published_url` names the post.
+- The link is `items/<id>.json` `playbook_cards`: the cards `teyla growth draft` cited.
+- A card holds one `results[]` row per item: `date`, `channel`, `growth_item`, `denominator`, then `views`, `saves`,
+  `named_replies`, `visits`, `installs` when known. It is the newest reading that has views or an explicit denominator;
+  a newer reading replaces the row, so rows of one item never add up twice.
+- Only a closed hook card takes results. For a `seen`, `candidate` or `trial` card the numbers wait on the item;
+  `teyla growth results --sync` writes them after the card closes. A pattern card takes none.
+- Numbers of a shared link tag belong to the campaign and never reach a card.
