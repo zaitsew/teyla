@@ -369,7 +369,8 @@ def test_a_log_file_that_does_not_read_is_not_zero_visits(tmp_path, broken):
 
 @pytest.mark.parametrize("action", ["rotate", "compress"])
 def test_a_rotation_during_the_read_counts_nothing(tmp_path, action):
-    """The fake `cat` moves a file away while it reads, as the server's rotation or compression does."""
+    """The fake `cat` moves a file away while it reads, as the server's rotation or compression does. It acts on its
+    third call: the first call of the second read, whose exit code is the one that counts."""
     folder = tmp_path / "logs"
     folder.mkdir()
     closed, live = folder / "access-2026-12-02T00-00-00.000-time.log", folder / "access.log"
@@ -378,8 +379,8 @@ def test_a_rotation_during_the_read_counts_nothing(tmp_path, action):
     move = (f'mv {live} {folder}/access-2026-12-03T00-00-00.000-time.log; : > {live}' if action == "rotate"
             else f'mv {closed} {closed}.gz')
     cat = tmp_path / "cat"
-    cat.write_text(f'#!/bin/sh\n[ -e {tmp_path}/done ] || {{ : > {tmp_path}/done; /bin/cat "$1"; {move}; exit 0; }}\n'
-                   'exec /bin/cat "$@"\n')
+    cat.write_text(f'#!/bin/sh\necho x >> {tmp_path}/calls\n/bin/cat "$@"\n'
+                   f'if [ "$(grep -c x {tmp_path}/calls)" = 3 ]; then {move}; : > {tmp_path}/done; fi\n')
     cat.chmod(0o755)
     with pytest.raises(growth.GrowthError):
         r.split_answer(run_log_read(tmp_path, live))
