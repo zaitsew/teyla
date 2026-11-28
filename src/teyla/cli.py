@@ -44,6 +44,7 @@
   teyla relay connect [--json]                                     the whole setup: on, key, first sync, hand the key to Teyla for Mac
   teyla relay pair [--json] [--rotate]                             create the shared key, print the pairing string
   teyla relay sync [--quiet]                                       one pass: write the snapshot, deliver the signed outbox
+  teyla bridge serve|install|uninstall|status|pending|approve CODE|deny CODE|revoke [--all|ID]  let the sandboxed Teyla for Mac run teyla commands (a loopback agent)
   teyla tg setup|check|send|off                                    your open questions as one card in a private Telegram chat
   teyla tg digest HH:MM|off                                        a morning line in that chat with the count of waiting questions
   teyla tg activity [off] | serve                                  the activity widget (off stops its updates); the long-poll loop the agent runs
@@ -697,6 +698,8 @@ def build_parser() -> argparse.ArgumentParser:
     answer_mod.register(sp)
     from . import relay as relay_mod
     relay_mod.register(sp)
+    from . import bridge as bridge_mod
+    bridge_mod.register(sp)
     from . import tg as tg_mod
     tg_mod.register(sp)
     from . import review as review_mod
