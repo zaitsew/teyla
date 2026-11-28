@@ -14,6 +14,8 @@ What keeps it safe:
 from __future__ import annotations
 
 import base64
+import contextlib
+import fcntl
 import hashlib
 import hmac
 import json
@@ -91,16 +93,23 @@ ALLOW: dict[tuple[str, ...], frozenset[str]] = {
     ("config",): frozenset({"--json"}),
     ("version",): frozenset(),
 }
-# `config` may only be read: `config set` would let a request change the agent's own environment.
-NO_POSITIONAL = {("config",), ("version",)}
+# Only these may carry a `--` (free text after it). Every other command refuses `--`: argparse would read
+# `config -- set k=v` as `config set k=v`. `startup` takes one, and only as `startup yc -- answer ...`.
+DASH_DASH = {("answer",), ("say",), ("dispatch",)}
+GOAL_VERBS = {"add", "set"}
 
 
 def check_argv(argv) -> str | None:
-    """None when the app may run this argv; otherwise the reason."""
+    """None when the app may run this argv; otherwise the reason. Verbs sit at fixed positions: a flag or `--`
+    before or instead of one matches no rule and is refused."""
     if not isinstance(argv, list) or not argv or len(argv) > MAX_ARGS:
         return "argv must be a list of 1 to 64 strings"
     if not all(isinstance(a, str) and len(a) <= MAX_ARG_LEN and "\0" not in a for a in argv):
         return "argv must be a list of strings"
+    if argv[0] == "config":
+        return None if argv in (["config"], ["config", "--json"]) else "config is read-only"
+    if argv[0] == "version":
+        return None if argv == ["version"] else "arguments not allowed here"
     rule = None
     for n in (2, 1):
         if tuple(argv[:n]) in ALLOW:
@@ -110,18 +119,23 @@ def check_argv(argv) -> str | None:
         return "command not allowed"
     flags = ALLOW[rule]
     rest = argv[len(rule):]
+    if rule == ("gtm", "goal") and (not rest or rest[0] not in GOAL_VERBS):
+        return "gtm goal needs add or set"
+    if rule == ("startup",) and rest and not rest[0].startswith("-") and rest[0] != "yc":
+        return "startup takes only yc"
+    if rule == ("startup",) and rest[:1] == ["--"]:
+        return "-- is not allowed here"
     for i, a in enumerate(rest):
         if a == "--":
-            break
+            if rule in DASH_DASH or (rule == ("startup",) and rest[:3] == ["yc", "--", "answer"] and i == 1):
+                break
+            return "-- is not allowed here"
         if a == "-":
             if rule != ("note",):
                 return "'-' is not allowed here"
             continue
-        if a.startswith("-"):
-            if a.split("=", 1)[0] not in flags:
-                return f"flag not allowed: {a.split('=', 1)[0]}"
-        elif rule in NO_POSITIONAL:
-            return "arguments not allowed here"
+        if a.startswith("-") and a.split("=", 1)[0] not in flags:
+            return f"flag not allowed: {a.split('=', 1)[0]}"
     return None
 
 
@@ -177,7 +191,21 @@ def _sha(token: str) -> str:
     return hashlib.sha256(token.encode()).hexdigest()
 
 
-_TOKENS_LOCK = threading.Lock()
+def lock_path() -> pathlib.Path:
+    return state_dir() / "tokens.lock"
+
+
+@contextlib.contextmanager
+def _tokens_locked():
+    """An exclusive flock on tokens.lock, shared by the server and the CLI processes: every read-modify-write
+    of tokens.json happens inside it, so a revoke cannot be undone by a write that read the file before it."""
+    _ensure_dir()
+    fd = os.open(lock_path(), os.O_RDWR | os.O_CREAT, 0o600)
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX)
+        yield
+    finally:
+        os.close(fd)                                  # closing drops the lock
 
 
 def read_clients() -> list[dict]:
@@ -197,7 +225,7 @@ def add_client(client: str, device: str) -> tuple[str, str]:
     """A new token (shown once) and its client id; only the hash is kept."""
     token = base64.urlsafe_b64encode(secrets.token_bytes(32)).rstrip(b"=").decode()
     cid = uuid.uuid4().hex[:12]
-    with _TOKENS_LOCK:
+    with _tokens_locked():
         rows = read_clients()
         rows.append({"client_id": cid, "sha256": _sha(token), "created": int(time.time()),
                      "client": client, "device": device})
@@ -218,7 +246,7 @@ def authorized(header: str | None) -> str | None:
 
 
 def revoke(target: str | None, everyone: bool) -> int:
-    with _TOKENS_LOCK:
+    with _tokens_locked():
         rows = read_clients()
         keep = [] if everyone else [r for r in rows if r.get("client_id") != target]
         _write_clients(keep)

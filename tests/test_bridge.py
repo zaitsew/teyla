@@ -555,3 +555,50 @@ def test_the_parser_finds_the_apps_argv():
 def test_every_argv_the_swift_app_builds_passes_the_allow_list():
     bad = [(where, argv, why) for where, argv in swift_argvs() if (why := bridge.check_argv(argv))]
     assert not bad, bad
+
+
+# --- review fixes: `--` and the token lock -------------------------------------------------------
+
+def test_dash_dash_cannot_smuggle_a_verb():
+    for bad in (["config", "--", "set", "safe.enabled=false"], ["config", "set", "x=1"], ["config", "--json", "--"],
+                ["version", "--"], ["version", "--json"], ["growth", "--", "publish"], ["growth", "--json", "publish"],
+                ["asks", "--json", "done"], ["asks", "--", "done", "x"], ["gtm", "--", "goal", "add"],
+                ["gtm", "goal", "--json", "add"], ["gtm", "goal"], ["product", "--", "set", "p", "a=b"],
+                ["state", "--", "x"], ["relay", "--", "on"], ["storage", "--", "sweep"],
+                ["startup", "--", "answer"], ["startup", "yc", "x", "--", "answer"], ["startup", "set", "x"],
+                ["note", "--", "x"], ["growth", "publish", "--", "x"], ["apply", "x", "--yes", "--", "y"]):
+        assert bridge.check_argv(bad) is not None, bad
+    for good in (["config"], ["config", "--json"], ["version"], ["answer", "id", "--json", "--", "text"],
+                 ["say", "ref", "--json", "--", "-x"], ["dispatch", "p", "--harness", "claude", "--json", "--", "t"],
+                 ["startup", "yc", "--", "answer", "id", "box", "text"], ["startup", "yc", "p", "--json"],
+                 ["gtm", "goal", "add", "--title=t", "--json"], ["gtm", "goal", "set", "g", "--weekly=a=1"]):
+        assert bridge.check_argv(good) is None, good
+
+
+def _bridge_env(tmp_path):
+    env = dict(os.environ)
+    env["PYTHONPATH"] = str(pathlib.Path(bridge.__file__).resolve().parents[1])
+    return env
+
+
+def test_a_revoke_in_another_process_is_not_undone_by_a_pairing(tmp_path):
+    import subprocess
+    old, _ = bridge.add_client("Old", "")
+    env = _bridge_env(tmp_path)
+    new_tok = {}
+    with bridge._tokens_locked():
+        # a pairing finishes and a separate `teyla bridge revoke --all` runs, both while the lock is held
+        pairing = threading.Thread(target=lambda: new_tok.setdefault("t", bridge.add_client("New", "")[0]), daemon=True)
+        pairing.start()
+        proc = subprocess.Popen([sys.executable, "-m", "teyla", "bridge", "revoke", "--all"], env=env,
+                                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        time.sleep(1.5)
+        assert proc.poll() is None, "the CLI revoke did not wait for the lock"
+        assert pairing.is_alive(), "the pairing did not wait for the lock"
+    pairing.join(20)
+    assert proc.wait(30) == 0
+    assert bridge.authorized(f"Bearer {old}") is None          # revoked access is not restored, in either order
+    rows = bridge.read_clients()
+    assert len(rows) <= 1
+    assert stat.S_IMODE(bridge.tokens_path().stat().st_mode) == 0o600
+    assert stat.S_IMODE(bridge.lock_path().stat().st_mode) == 0o600
