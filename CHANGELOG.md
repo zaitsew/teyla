@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- `teyla growth visits` also reads a rolled access log file in the container (`log = "/path/access.log"` in the `[[visits]]` row), for a site that keeps its own log with an expiry instead of the container log.
 - **`teyla growth` records results.** `growth result <item> views= saves= replies= visits= installs=` (and `tag:TAG` for a campaign) keeps dated running totals; `growth results` shows each with its base; `growth visits TAG` counts a tagged link in your own web server log over `ssh` (off until a `[[visits]]` row exists; only daily counts are saved; PRIVACY row 63). A published item's numbers are written to the closed hook cards it cites, one row per item; open cards wait for `results --sync`. A shared link's numbers are never assigned to one post.
 - `teyla watch` records weekly App Store listing changes and review samples, deduplicated across storefronts, with local state and a dry run.
 
