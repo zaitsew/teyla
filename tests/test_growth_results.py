@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import datetime as dt
+import gzip
 import json
 import subprocess
 import time
@@ -327,6 +328,78 @@ def test_the_remote_command_reports_a_failed_second_read(tmp_path, exit_code):
             r.split_answer(out)
     else:
         assert r.split_answer(out) == (1.5, ['{"ts":1.5,"msg":"partner-plan"}'])
+
+
+def run_log_read(tmp_path, log):
+    """Run the real shell text for a `log` source; the fake `docker exec C sh -c S` runs S here."""
+    docker = tmp_path / "docker"
+    docker.write_text('#!/bin/sh\n[ "$1" = exec ] || exit 9\nshift 2\nexec "$@"\n')
+    docker.chmod(0o755)
+    command = r.remote_command({"container": "caddy", "log": str(log)}, "partner-plan", 0)
+    return subprocess.run(["sh", "-c", command], capture_output=True, text=True,
+                          env={"PATH": f"{tmp_path}:/usr/bin:/bin"}).stdout
+
+
+def test_a_rolled_log_file_is_read_oldest_first(tmp_path):
+    folder = tmp_path / "logs"
+    folder.mkdir()
+    (folder / "access-2026-12-01T00-00-00.000-time.log.gz").write_bytes(gzip.compress(b'{"ts":1.5,"m":"partner-plan"}\n'))
+    (folder / "access-2026-12-02T00-00-00.000-time.log").write_text('{"ts":2.5,"m":"partner-plan"}\n')
+    (folder / "access.log").write_text('{"ts":3.5,"m":"partner-plan"}\n{"ts":4.5,"m":"other"}\n')
+    first, lines = r.split_answer(run_log_read(tmp_path, folder / "access.log"))
+    assert first == 1.5
+    assert [line_[:9] for line_ in lines] == ['{"ts":1.5', '{"ts":2.5', '{"ts":3.5']
+
+
+def test_a_log_with_only_its_live_file_reads(tmp_path):
+    (tmp_path / "access.log").write_text('{"ts":3.5,"m":"x"}\n')
+    assert r.split_answer(run_log_read(tmp_path, tmp_path / "access.log")) == (3.5, [])
+
+
+@pytest.mark.parametrize("broken", ["missing", "corrupt"])
+def test_a_log_file_that_does_not_read_is_not_zero_visits(tmp_path, broken):
+    if broken == "corrupt":
+        (tmp_path / "access-2026-12-01T00-00-00.000-time.log.gz").write_bytes(b"not gzip")
+        (tmp_path / "access.log").write_text('{"ts":3.5,"m":"partner-plan"}\n')
+    else:                                                     # a closed file alone: the live one is gone
+        (tmp_path / "access-2026-12-01T00-00-00.000-time.log").write_text('{"ts":1.5,"m":"partner-plan"}\n')
+    with pytest.raises(growth.GrowthError):
+        r.split_answer(run_log_read(tmp_path, tmp_path / "access.log"))
+
+
+@pytest.mark.parametrize("action", ["rotate", "compress"])
+def test_a_rotation_during_the_read_counts_nothing(tmp_path, action):
+    """The fake `cat` moves a file away while it reads, as the server's rotation or compression does. It acts on its
+    third call: the first call of the second read, whose exit code is the one that counts."""
+    folder = tmp_path / "logs"
+    folder.mkdir()
+    closed, live = folder / "access-2026-12-02T00-00-00.000-time.log", folder / "access.log"
+    closed.write_text('{"ts":2.5,"m":"partner-plan"}\n')
+    live.write_text('{"ts":3.5,"m":"partner-plan"}\n')
+    move = (f'mv {live} {folder}/access-2026-12-03T00-00-00.000-time.log; : > {live}' if action == "rotate"
+            else f'mv {closed} {closed}.gz')
+    cat = tmp_path / "cat"
+    cat.write_text(f'#!/bin/sh\necho x >> {tmp_path}/calls\n/bin/cat "$@"\n'
+                   f'if [ "$(grep -c x {tmp_path}/calls)" = 3 ]; then {move}; : > {tmp_path}/done; fi\n')
+    cat.chmod(0o755)
+    with pytest.raises(growth.GrowthError):
+        r.split_answer(run_log_read(tmp_path, live))
+    assert (tmp_path / "done").exists()
+
+
+@pytest.mark.parametrize("log", ['"/var/log/a b.log"', '"relative.log"', '"/data/../etc/x.log"', "\"/data/a'.log\"",
+                                 '"/data/access.txt"', '""', '"/data/access.log\\n"'])
+def test_a_log_path_that_could_reach_the_shell_is_refused(store, log):
+    store.config_path.write_text(SOURCE + f"log = {log}\n")
+    with pytest.raises(growth.GrowthError):
+        r.visit_source(store, "myapp")
+
+
+def test_a_log_path_is_taken_from_the_row(store):
+    store.config_path.write_text(SOURCE + 'log = "/data/logs/myapp/access.log"\n')
+    assert r.visit_source(store, "myapp")["log"] == "/data/logs/myapp/access.log"
+    store.config_path.write_text(SOURCE)
+    assert r.visit_source(store, "myapp")["log"] == ""
 
 
 def test_a_result_typed_during_a_pull_survives_it(store):

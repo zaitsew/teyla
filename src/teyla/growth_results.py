@@ -41,6 +41,7 @@ TAG_RE = re.compile(r"^[a-z0-9][a-z0-9-]{1,39}$")
 HOST_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9.-]{0,200}$")
 SSH_RE = re.compile(r"^(?:[A-Za-z0-9_][A-Za-z0-9_.-]*@)?[A-Za-z0-9][A-Za-z0-9.-]*$")
 NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]{0,80}$")
+LOG_RE = re.compile(r"^/(?:[A-Za-z0-9_][A-Za-z0-9_.-]*/)*[A-Za-z0-9_][A-Za-z0-9_-]*\.log$")   # no spaces, quotes or ".."
 BOT_RE = re.compile(r"bot\b|bot/|crawl|spider|slurp|facebookexternalhit|meta-externalagent|whatsapp|preview|curl/|wget/|"
                     r"python|go-http-client|okhttp|java/|headless|lighthouse|uptime|monitor|scanner|zgrab|censys", re.I)
 VISITS_DAYS = 28
@@ -305,9 +306,10 @@ def visit_source(store, product: str) -> dict:
         raise _error(f"no visit source for `{product}`: add a [[visits]] row to {store.config_path} (docs/GROWTH.md, Results)")
     r = rows[0]
     src = {"host": str(r.get("host") or ""), "ssh": str(r.get("ssh") or ""),
-           "container": str(r.get("container") or "caddy"), "param": str(r.get("param") or "ref")}
-    for key, rx in (("host", HOST_RE), ("ssh", SSH_RE), ("container", NAME_RE), ("param", NAME_RE)):
-        if not rx.match(src[key]):
+           "container": str(r.get("container") or "caddy"), "param": str(r.get("param") or "ref"),
+           "log": str(r.get("log") or "")}
+    for key, rx in (("host", HOST_RE), ("ssh", SSH_RE), ("container", NAME_RE), ("param", NAME_RE), ("log", LOG_RE)):
+        if not rx.fullmatch(src[key]) and not (key == "log" and "log" not in r):
             raise _error(f"[[visits]] {product}: `{key}` is missing or has characters Teyla will not send to a shell")
     return src
 
@@ -316,8 +318,25 @@ def remote_command(src: dict, tag: str, since_ts: int) -> str:
     """First the oldest line's time (proves the log answers, and from when), then the lines that name the tag. The end
     mark carries the exit code of that second read, so a log that failed to read never counts as no visits."""
     c = src["container"]
-    return (f"docker logs {c} 2>&1 | grep -m1 -o '\"ts\":[0-9.]*'; echo ---; "
-            f"{{ docker logs --since {int(since_ts)} {c} 2>&1; echo \"{END} $?\"; }} | grep -F -e '{tag}' -e {END}")
+    if src.get("log"):
+        first = again = _read_log_files(c, src["log"])
+    else:
+        first, again = f"docker logs {c} 2>&1", f"docker logs --since {int(since_ts)} {c} 2>&1"
+    return (f"{first} | grep -m1 -o '\"ts\":[0-9.]*'; echo ---; "
+            f"{{ {again}; echo \"{END} $?\"; }} | grep -F -e '{tag}' -e {END}")
+
+
+def _read_log_files(container: str, log: str) -> str:
+    """The shell text that prints a rolled log file inside the container, oldest first: the compressed closed files,
+    the closed files not compressed yet, then the live one. All of them are read whatever the window (`merge_days`
+    drops earlier days). Any file that does not read, the live one included, makes the whole read fail, and so does
+    a rotation while reading: the folder must hold the same files, by name and inode, before and after."""
+    stem, folder = log[:-len(".log")], log.rsplit("/", 1)[0] or "/"
+    script = (f'before=$(ls -i {folder}) || exit 1; '
+              f'for f in {stem}-*.log.gz {stem}-*.log {log}; do case "$f" in *"*"*) continue;; '
+              '*.gz) gzip -dc "$f" || exit 1;; *) cat "$f" || exit 1;; esac; done; '
+              f'[ "$before" = "$(ls -i {folder})" ] || exit 1')
+    return f"docker exec {container} sh -c '{script}' 2>/dev/null"
 
 
 def run_ssh(target: str, command: str) -> tuple[int, str]:
