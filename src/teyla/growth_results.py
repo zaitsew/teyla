@@ -487,8 +487,12 @@ def report(store, product: str = "") -> dict:
         readings = item_readings(it)
         posts.append(dict(id=it["id"], product=it.get("product", ""), channel=channel_of(it),
                           published=_growth().local_day(it.get("published_at")) or "", url=it.get("published_url", ""),
-                          cards=card_ids(it), readings=readings, card_row=card_row(it)))
-    campaigns = [c for _, c in sorted(load_campaigns(store).items()) if not product or c.get("product") == product]
+                          cards=card_ids(it), readings=readings, card_row=card_row(it), angle=it.get("angle", "")))
+    data = load_campaigns(store)
+    for a in _growth().load_config(store)["angles"]:         # a configured angle tag lists before its first number
+        if not product or a["product"] == product:
+            data.setdefault(f"{a['product']}:{a['tag']}", {"product": a["product"], "tag": a["tag"], "readings": {}, "days": {}})
+    campaigns = [c for _, c in sorted(data.items()) if not product or c.get("product") == product]
     return dict(posts=posts, campaigns=campaigns)
 
 
@@ -496,7 +500,7 @@ def render_report(rep: dict) -> str:
     L = []
     for p in rep["posts"]:
         L.append(f"{p['id']}  {p['channel']:<14} {p['product'] or '-':<12} published {p['published'] or '?'}  "
-                 f"cards: {', '.join(p['cards']) or 'none'}")
+                 f"cards: {', '.join(p['cards']) or 'none'}" + (f"  angle: {p['angle']}" if p.get("angle") else ""))
         L.append(f"  {same_day_funnel(p['readings'])}")
     for c in rep["campaigns"]:
         L.append(f"tag {c['tag']}  {c['product']}  (shared link: not assigned to a post)")

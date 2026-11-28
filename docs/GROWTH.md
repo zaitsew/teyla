@@ -45,6 +45,38 @@ nothing). The brief says so, and the guard refuses every other number: revenue, 
 blocked in drafts, and a `#week` note's own numbers are dropped, so its text gives the angle and the counts give the
 facts. One idea is made per completed week by harvest; a `#week` note adds another.
 
+## Angles
+
+A product may have several positioning angles, each with its own link tag (an example product: `partner-plan`, `day-leave-by`,
+`group-route`, `nomad-cities`, `work-trip`, `family-days`). The allowed angles are config, never free text, one row each
+in `~/.teyla/growth/config.toml`:
+
+```toml
+[[angle]]
+product = "myapp"
+name = "partner-plan"       # what an idea or item carries
+tag = "partner-plan"        # the link tag; default: the name
+landing = "https://app.example.com/get"   # the page the tagged link opens; required, https, no query
+```
+
+The tagged link is `<landing>?<param>=<tag>`. `param` is the product's `[[visits]]` row `param` (default `ref`); the
+visits counter matches any page of that row's host, so it counts the landing page. A bad row (bad name, duplicate, no `landing`) is listed by
+`teyla growth doctor` and skipped.
+
+- `teyla growth angle ID NAME` sets an angle on an idea or item; `none` clears it. A name the product does not allow is
+  refused and the message lists the allowed ones.
+- `plan` copies an idea's angle to the item. An idea with no angle gets the product's least recently used angle: one no
+  item carries comes first (config order breaks ties), then the one whose newest item is oldest. Only products with
+  `[[angle]]` rows rotate. Formats with an ask of their own (talk, follow, research, founder question) keep it and
+  carry no angle link.
+- An item with an angle and an early-access or no CTA gets the tagged link in its first comment, built by code.
+  The model writes a line with no link; a link it writes is removed. An angle that is no longer in the config builds
+  no link and the draft says why in the ledger (`cta` row).
+- `teyla growth results` lists every configured angle tag as a campaign, with "no numbers yet" until
+  `teyla growth visits TAG --product P` or `teyla growth result tag:TAG` records some. A post row shows its angle.
+- Video channels are filled by `growth cut` and the daily video step, not by the queue. They carry no angle yet: an
+  Instagram bio link has one tag at a time, which you set by hand.
+
 ## Calls to action
 
 One call to action (CTA) per post, chosen by format. The model writes the words; the code builds every link and every
@@ -57,6 +89,7 @@ tag, so a model cannot invent a link or tag a stranger.
 | `case-study`, `ai-native` | "tell me about your team, let's talk" | last line of the body |
 | `week-results`, `prediction` | follow for the next one | last line of the body |
 | `research-note` | "join the research" | form link in the first comment |
+| any format with an `angle` and no ask of its own | the product's tagged link (see Angles) | link in the first comment |
 | the rest | none | |
 
 - **The early-access link** is `https://accounts.fabriquefutur.com/early/<product>?ref=<platform>`. The product must be

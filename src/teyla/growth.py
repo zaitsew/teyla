@@ -40,7 +40,7 @@ import time
 import tomllib
 import urllib.parse
 
-from . import corrections, growth_engage, growth_formats as formats, growth_publish, growth_results, net, playbook, registry, state, voice
+from . import corrections, growth_angles as angles, growth_engage, growth_formats as formats, growth_publish, growth_results, net, playbook, registry, state, voice
 
 KINDS = ("post", "thread", "clip", "carousel", "episode")
 FORMATS = ("true-vibe-coding", "spec-product", "worklog", "lesson", "reaction", "product-spotlight") + formats.NEW + formats.NEW
@@ -277,7 +277,7 @@ def default_config_text(public: list[str] | None = None) -> str:
 
 
 def load_config(store: Store) -> dict:
-    cfg = dict(DEFAULTS, public_products=[], outreach_repos=[], research_form="", channels=[], errors=[], exists=store.config_path.is_file(),
+    cfg = dict(DEFAULTS, public_products=[], outreach_repos=[], research_form="", channels=[], errors=[], angles=[], visits={}, exists=store.config_path.is_file(),
                publish=dict(x_paid=False, youtube_privacy="public", redirect={}))
     raw: dict = {}
     if cfg["exists"]:
@@ -297,6 +297,8 @@ def load_config(store: Store) -> dict:
         cfg["research_form"] = raw["research_form"].strip()
     if isinstance(raw.get("early_products"), list):
         cfg["early_products"] = [str(x).lower() for x in raw["early_products"]]
+    cfg["angles"], cfg["visits"], angle_errors = angles.parse(raw)
+    cfg["errors"] += angle_errors
     if isinstance(raw.get("outreach_repos"), list):
         cfg["outreach_repos"] = [str(x).lower() for x in raw["outreach_repos"]]
     if isinstance(raw.get("spec_target"), list):
@@ -1288,6 +1290,7 @@ def plan(store: Store, cfg: dict, day: str, now: float, *, commit: bool = True, 
     hist = rank.history(store)
     formats_today: collections.Counter = collections.Counter(i["format"] for i in items.values() if i.get("day") == day and i["platform"] != MASTER)
     used_today: collections.Counter = collections.Counter()
+    picked: dict[str, list[str]] = {}               # product -> angles this run chose, oldest first
     rows = []
     for ch in enabled_channels(cfg):
         key = channel_key(ch)
@@ -1306,11 +1309,15 @@ def plan(store: Store, cfg: dict, day: str, now: float, *, commit: bool = True, 
             if m is None:
                 rows.append(dict(channel=key, slot=n, item=None))
                 continue
+            angle = m.get("angle") or angles.next_angle(cfg, m["product"], items.values(), picked.get(m["product"], ()))
             item = make_item(store, now, kind=PLATFORMS[ch["platform"]]["kind"], format=m["format"], idea=m["idea"],
                              platform=ch["platform"], language=ch["language"], product=m["product"], hook=m.get("hook", ""),
                              facts=m.get("facts") or [], sources=m.get("sources") or [], day=day, channel=key, parent=m["id"],
                              owner=bool(m.get("owner")), source_material=m.get("source_material"),
                              tags=list(m.get("tags") or []), source_url=m.get("source_url", ""))
+            if angle:
+                item["angle"] = angle
+                picked.setdefault(m["product"], []).append(angle)
             item["score"], item["scores"] = m["score"], m["scores"]
             m.setdefault("assigned", []).append(key)
             used_today[m["id"]] += 1
@@ -2278,6 +2285,36 @@ def cmd_reject(args) -> int:
     return 0
 
 
+def set_angle(store: Store, cfg: dict, item_id: str, name: str, now: float) -> dict:
+    """Give an idea or an item one of its product's configured angles (`name`), or clear it with `none`."""
+    it = store.get(item_id)
+    if not it:
+        raise GrowthError(f"no item {item_id}")
+    if it.get("body"):
+        raise GrowthError(f"{item_id} is already drafted: its link would keep the old angle. Set the angle on the idea, or reject and plan again")
+    if name == "none":
+        it.pop("angle", None)
+    else:
+        try:
+            angles.check(cfg, it.get("product", ""), name)
+        except angles.AngleError as e:
+            raise GrowthError(str(e)) from None
+        it["angle"] = name
+    store.save(it, now)
+    store.log("angle", now, id=it["id"], angle=name)
+    return it
+
+
+def cmd_angle(args) -> int:
+    store, cfg = _store_cfg()
+    try:
+        it = set_angle(store, cfg, args.id, args.name, time.time())
+    except GrowthError as e:
+        return _fail(e)
+    print(f"{it['id']}: angle {it.get('angle') or 'none'}")
+    return 0
+
+
 def cmd_edit(args) -> int:
     store, cfg = _store_cfg()
     body = args.body
@@ -2557,6 +2594,11 @@ def register(sp):
     a.set_defaults(fn=cmd_reject)
     a.add_argument("id")
     a.add_argument("--reason", required=True)
+
+    a = g.add_parser("angle", help="give an idea or item one of its product's configured angles (`none` clears it)")
+    a.set_defaults(fn=cmd_angle)
+    a.add_argument("id")
+    a.add_argument("name", help="an [[angle]] name of the item's product, or none")
 
     a = g.add_parser("edit", help="replace a draft's text; the checks run again")
     a.set_defaults(fn=cmd_edit)
