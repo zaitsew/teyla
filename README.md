@@ -114,7 +114,7 @@ A *product* is a repo, or a few, that you ship as one thing. `teyla product init
 ## Go-to-market
 
 - `teyla gtm` is the cockpit for getting users, customers and conversations: what waits for your approval, replies to answer, today's posts and approaches against your target, and this week's outcomes per goal. `teyla gtm week` is the weekly review. Goals live in `~/.teyla/gtm/goals.toml` (`teyla gtm init` writes an example). [GTM.md](docs/GTM.md) has the contract.
-- `teyla growth` is the content factory. It finds ideas in what you shipped, plans a slot per network per day, and drafts posts for you to approve. `teyla growth publish` posts an approved item to a network you connected; nothing is posted without your approval. `teyla growth activity` is the graph of every post, comment, email and meeting. [GROWTH.md](docs/GROWTH.md) has the detail. `teyla growth result` records what a post brought, and `teyla growth results` shows each number with its base ([Results](docs/GROWTH.md#results)).
+- `teyla growth` is the content factory. It finds ideas in what you shipped, plans daily slots and drafts posts. `teyla growth publish` posts only what you approved, to networks you connected. `teyla growth activity` graphs your posts, comments, emails and meetings. `teyla growth result` records what a post brought. [GROWTH.md](docs/GROWTH.md) has the detail.
 
 ## One policy for every agent
 
@@ -142,7 +142,6 @@ Teyla reads files on your Mac. It sends nothing about your sessions unless you r
 | `teyla relay on` | off by default | open questions and session titles, to your iCloud Drive |
 | `teyla tg setup` | off by default | the current open question and its options, to Telegram |
 | `teyla growth publish` | only after `teyla growth connect` and your approval of the post | the approved post, to that network |
-| `teyla growth visits` | only when you type it, after you add a `[[visits]]` row | a link tag, to your own server over `ssh`; daily counts are saved |
 
 `teyla web` listens on 127.0.0.1 only. Safe mode, `teyla config set safe.enabled=true`, closes most of these calls. Every call, with its host: [docs/PRIVACY.md](docs/PRIVACY.md).
 
