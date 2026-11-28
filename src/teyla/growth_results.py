@@ -15,8 +15,11 @@ log. The log lines carry IP addresses; they are counted in memory and only daily
 """
 from __future__ import annotations
 
+import contextlib
 import datetime as _dt
+import fcntl
 import json
+import os
 import re
 import subprocess
 import sys
@@ -216,7 +219,7 @@ def record_item(store, ref: str, metrics: dict, now: float, date: str = "", note
     readings = item_readings(it)
     source = "manual-agent" if by == "agent" else "manual"
     merge_reading(readings, date, metrics, source, g.iso(now), note)
-    it["results"] = {"readings": readings} if readings else {}
+    it["results"] = {"readings": readings}      # kept when empty: `--sync` still has a card row to take back
     store.save(it, now)
     store.log("result", now, id=it["id"], product=it.get("product", ""), as_of=date, metrics=metrics, source=source)
     return it, date
@@ -249,6 +252,18 @@ def save_campaigns(store, data: dict) -> None:
     _growth()._write(campaigns_path(store), json.dumps(data, indent=2, sort_keys=True) + "\n")
 
 
+@contextlib.contextmanager
+def campaigns_lock(store):
+    """One writer at a time: load, change and save inside it, so a typed result and a pull never erase each other."""
+    store.ensure()
+    fd = os.open(store.root / "campaigns.lock", os.O_WRONLY | os.O_CREAT, 0o600)
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX)
+        yield
+    finally:
+        os.close(fd)                                      # closing releases the lock
+
+
 def _campaign(data: dict, product: str, tag: str) -> dict:
     return data.setdefault(f"{product}:{tag}", {"product": product, "tag": tag, "readings": {}, "days": {}})
 
@@ -265,11 +280,12 @@ def record_campaign(store, product: str, tag: str, metrics: dict, now: float, da
     g = _growth()
     _check_target(product, tag)
     date = _date(date, g.day_of(now))
-    data = load_campaigns(store)
-    c = _campaign(data, product, tag)
     source = "manual-agent" if by == "agent" else "manual"
-    merge_reading(c["readings"], date, metrics, source, g.iso(now), note)
-    save_campaigns(store, data)
+    with campaigns_lock(store):
+        data = load_campaigns(store)
+        c = _campaign(data, product, tag)
+        merge_reading(c["readings"], date, metrics, source, g.iso(now), note)
+        save_campaigns(store, data)
     store.log("result", now, tag=tag, product=product, as_of=date, metrics=metrics, source=source)
     return c, date
 
@@ -297,10 +313,11 @@ def visit_source(store, product: str) -> dict:
 
 
 def remote_command(src: dict, tag: str, since_ts: int) -> str:
-    """First the oldest line's time (proves the log answers, and from when), then the lines that name the tag."""
+    """First the oldest line's time (proves the log answers, and from when), then the lines that name the tag. The end
+    mark carries the exit code of that second read, so a log that failed to read never counts as no visits."""
     c = src["container"]
     return (f"docker logs {c} 2>&1 | grep -m1 -o '\"ts\":[0-9.]*'; echo ---; "
-            f"docker logs --since {int(since_ts)} {c} 2>&1 | grep -F -e '{tag}'; echo {END}")
+            f"{{ docker logs --since {int(since_ts)} {c} 2>&1; echo \"{END} $?\"; }} | grep -F -e '{tag}' -e {END}")
 
 
 def run_ssh(target: str, command: str) -> tuple[int, str]:
@@ -316,8 +333,9 @@ def split_answer(out: str) -> tuple[float, list[str]]:
     """(the oldest retained time, the matching lines). Raises when the answer is not complete: silence is not zero."""
     lines = out.splitlines()
     m = re.match(r'^"ts":([0-9]+(?:\.[0-9]+)?)$', lines[0].strip()) if lines else None
-    if not m or "---" not in lines or not lines[-1].strip() == END:
-        raise _error("the web server log did not answer completely (no first line or no end mark); nothing was counted")
+    if not m or "---" not in lines or lines[-1].strip() != f"{END} 0":
+        raise _error("the web server log did not read completely (no first line, no end mark, or the read failed); "
+                     "nothing was counted")
     return float(m.group(1)), lines[lines.index("---") + 1:-1]
 
 
@@ -353,18 +371,23 @@ def _day_start(day: str) -> float:
     return time.mktime(_dt.date.fromisoformat(day).timetuple())
 
 
-def merge_days(old: dict, new: dict, since: str, covered_from: float, stamp: str) -> dict:
+def merge_days(old: dict, new: dict, since: str, covered_from: float, stamp: str, lost: bool = False) -> dict:
     """A day the log covers from its first minute takes the new count (0 included). An older, partly retained day
-    never shrinks: the log lost lines, the visits happened."""
+    never shrinks: the log lost lines, the visits happened. When the log `lost` lines since the last pull and both
+    pulls saw clients on such a day, the two sets may differ, and no addresses are kept to join them: the day keeps
+    the larger count and is marked `at_least`."""
     out = {d: dict(v) for d, v in old.items()}
     for d in sorted({*old, *new}):
         if d < since:
             continue
         got = new.get(d, {"visits": 0, "bots": 0})
-        if d in out and _day_start(d) < covered_from and out[d].get("visits", 0) >= got["visits"]:
-            continue
-        if d in new or d in out:
+        had = out.get(d, {})
+        partial = _day_start(d) < covered_from
+        floor = bool(had.get("at_least") or (partial and lost and had.get("visits") and got["visits"]))
+        if not (partial and had and had.get("visits", 0) >= got["visits"]):
             out[d] = dict(got, pulled=stamp)
+        if floor:
+            out[d]["at_least"] = True
     return out
 
 
@@ -383,30 +406,38 @@ def pull_visits(store, product: str, tag: str, now: float, since: str = "", run=
     _check_target(product, tag)
     src = visit_source(store, product)
     today = g.day_of(now)
-    data = load_campaigns(store)
-    prior = data.get(f"{product}:{tag}") or {}
-    since = window_start(prior, since, today)
+    since = window_start(load_campaigns(store).get(f"{product}:{tag}") or {}, since, today)
     rc, out = (run or run_ssh)(src["ssh"], remote_command(src, tag, int(_day_start(since))))
     if rc != 0:
         raise _error(f"ssh to the web server failed (exit {rc}); nothing was counted")
     covered_from, lines = split_answer(out)
     found = count_visits(lines, src, tag)
-    c = _campaign(data, product, tag)
-    c["since"] = since
-    c["days"] = merge_days(c.get("days") or {}, found, since, covered_from, g.iso(now))
-    # Complete when the oldest line is older than the window, or an earlier pull already covered the gap.
-    complete = covered_from <= _day_start(since) or bool(prior.get("complete") and prior.get("since") == since
-                                                         and covered_from <= _ts(prior.get("pulled")))
-    c.update(complete=complete, log_from=g.day_of(covered_from), pulled=g.iso(now))
-    total = sum(v.get("visits", 0) for d, v in c["days"].items() if d >= since)
-    merge_reading(c["readings"], today, {"visits": total}, "web-log", g.iso(now))
-    save_campaigns(store, data)
+    with campaigns_lock(store):
+        data = load_campaigns(store)                      # read again: the ssh call takes minutes
+        c = _campaign(data, product, tag)
+        held = dict(c)
+        c["since"] = min(since, held.get("since") or since)
+        lost = covered_from > held.get("log_ts", covered_from)
+        c["days"] = merge_days(c.get("days") or {}, found, since, covered_from, g.iso(now), lost)
+        # Complete when the oldest line is older than the window, or an earlier pull already covered the gap.
+        bridged = bool(held.get("complete") and held.get("since") == c["since"]
+                       and covered_from <= _ts(held.get("pulled")))
+        c.update(complete=covered_from <= _day_start(c["since"]) or bridged, log_from=g.day_of(covered_from),
+                 log_ts=covered_from, pulled=g.iso(now))
+        total = sum(v.get("visits", 0) for d, v in c["days"].items() if d >= c["since"])
+        merge_reading(c["readings"], today, {"visits": total}, "web-log", g.iso(now))
+        save_campaigns(store, data)
     store.log("result", now, tag=tag, product=product, as_of=today, metrics={"visits": total}, source="web-log")
     return c
 
 
 def _ts(s) -> float:
     return _growth().parse_ts(s) or 0.0
+
+
+def floor_days(campaign: dict) -> list[str]:
+    since = campaign.get("since") or ""
+    return sorted(d for d, v in (campaign.get("days") or {}).items() if d >= since and v.get("at_least"))
 
 
 # --- reading it back ---------------------------------------------------------------------------------
@@ -472,6 +503,8 @@ def render_report(rep: dict) -> str:
         L.append(f"  {same_day_funnel(c.get('readings') or {})}")
         if c.get("since"):
             gap = "" if c.get("complete") else f"; the log starts {c.get('log_from')}, so earlier days may be missing"
+            if floor_days(c):
+                gap += f"; at least this many on {', '.join(floor_days(c))} (the log lost part of the day)"
             L.append(f"  web log: counted from {c['since']}, last pull {c.get('pulled')}{gap}")
     waiting = sum(1 for p in rep["posts"] if not p["readings"])
     if not L:
@@ -533,8 +566,9 @@ def cmd_results(args) -> int:
         base = playbook.root()
         cards = playbook.load_all(base)[0] if base.exists() else []
         for p in rep["posts"]:
-            if p["readings"] and p["cards"]:
-                p["sync"] = write_back(store.get(p["id"]), cards)
+            it = store.get(p["id"])
+            if p["cards"] and "readings" in (it.get("results") or {}):     # never measured: leave its cards alone
+                p["sync"] = write_back(it, cards)
                 rc = max(rc, int(any(s == "failed" for _, s, _ in p["sync"])))
     if args.json:
         print(json.dumps(rep, indent=2))
@@ -571,6 +605,8 @@ def cmd_visits(args) -> int:
     print(f"tag {args.tag} ({args.product}): {total} tagged visit(s) since {c['since']}")
     if not c["complete"]:
         print(f"  the log starts {c['log_from']}: days before that are unknown, so this is a lower bound")
+    if floor_days(c):
+        print(f"  the log lost part of {', '.join(floor_days(c))}: at least this many on those days")
     return 0
 
 

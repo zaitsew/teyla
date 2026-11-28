@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import datetime as dt
 import json
+import subprocess
 import time
 
 import pytest
@@ -127,7 +128,30 @@ def test_none_takes_a_wrong_number_back_from_the_card(store):
     c, i = card(), published(store)
     run("result", i, "views=999")
     assert run("result", i, "views=none") == 0
-    assert results_of(c) == [] and growth.Store().get(i)["results"] == {}
+    assert results_of(c) == [] and growth.Store().get(i)["results"] == {"readings": {}}
+
+
+def test_sync_takes_back_a_row_whose_write_failed(store, monkeypatch):
+    c, i = card(), published(store)
+    run("result", i, "views=999")
+    real = playbook.write_card
+
+    def broken(_):
+        raise OSError("disk full")
+    monkeypatch.setattr(playbook, "write_card", broken)
+    assert run("result", i, "views=none") == 1 and results_of(c)
+    monkeypatch.setattr(playbook, "write_card", real)
+    assert run("results", "--sync") == 0
+    assert results_of(c) == []
+
+
+def test_sync_leaves_the_cards_of_an_unmeasured_item_alone(store):
+    c, i = card(), published(store)
+    row = {"date": "2026-12-02", "channel": "instagram-en", "growth_item": i, "denominator": 5}
+    c.meta["results"] = [row]
+    playbook.write_card(c)
+    assert run("results", "--sync") == 0
+    assert results_of(c) == [row]
 
 
 @pytest.mark.parametrize("status", ["seen", "candidate", "trial"])
@@ -228,7 +252,7 @@ def line(day="2026-12-05", ip="198.51.100.1", ua="Mozilla/5.0 (iPhone) Instagram
 
 def answer(lines, first="2026-09-12") -> str:
     ts = dt.datetime.fromisoformat(f"{first}T00:00:00").timestamp()
-    return "\n".join([f'"ts":{ts}', "---", *lines, r.END]) + "\n"
+    return "\n".join([f'"ts":{ts}', "---", *lines, f"{r.END} 0"]) + "\n"
 
 
 def fake(lines, first="2026-09-12", seen=None):
@@ -286,6 +310,61 @@ def test_a_gap_between_the_last_pull_and_the_log_is_said(store):
     assert not c["complete"] and c["days"]["2026-12-05"]["visits"] == 1
 
 
+@pytest.mark.parametrize("exit_code", [0, 1])
+def test_the_remote_command_reports_a_failed_second_read(tmp_path, exit_code):
+    """Run the real shell text against a fake `docker` whose `--since` read exits with `exit_code`."""
+    docker = tmp_path / "docker"
+    docker.write_text("#!/bin/sh\n"
+                      "echo '{\"ts\":1.5,\"msg\":\"partner-plan\"}'\n"
+                      f'[ "$2" = --since ] && exit {exit_code}\n'
+                      "exit 0\n")
+    docker.chmod(0o755)
+    command = r.remote_command({"container": "caddy"}, "partner-plan", 0)
+    out = subprocess.run(["sh", "-c", command], capture_output=True, text=True,
+                         env={"PATH": f"{tmp_path}:/usr/bin:/bin"}).stdout
+    if exit_code:
+        with pytest.raises(growth.GrowthError):
+            r.split_answer(out)
+    else:
+        assert r.split_answer(out) == (1.5, ['{"ts":1.5,"msg":"partner-plan"}'])
+
+
+def test_a_result_typed_during_a_pull_survives_it(store):
+    store.config_path.write_text(SOURCE)
+
+    def slow(*_):
+        r.record_campaign(store, "myapp", "partner-plan", {"installs": 3}, NOW)
+        r.record_campaign(store, "myapp", "other-tag", {"visits": 9}, NOW)
+        return 0, answer([line()])
+    r.pull_visits(store, "myapp", "partner-plan", NOW, run=slow)
+    data = r.load_campaigns(store)
+    reading = data["myapp:partner-plan"]["readings"]["2026-12-10"]
+    assert (reading["installs"], reading["visits"]) == (3, 1)
+    assert data["myapp:other-tag"]["readings"]["2026-12-10"]["visits"] == 9
+
+
+def test_widening_the_window_past_the_log_is_not_complete(store):
+    store.config_path.write_text(SOURCE)
+    assert r.pull_visits(store, "myapp", "partner-plan", NOW, run=fake([line()]))["complete"]
+    c = r.pull_visits(store, "myapp", "partner-plan", NOW, since="2026-09-01", run=fake([line()]))
+    assert c["since"] == "2026-09-01" and not c["complete"]
+
+
+def test_a_day_cut_by_a_lost_log_is_a_floor(store, monkeypatch, capsys):
+    store.config_path.write_text(SOURCE)
+    r.pull_visits(store, "myapp", "partner-plan", NOW, run=fake([line(), line(ip="198.51.100.2")]))
+    cut = answer([line(ip="198.51.100.2"), line(ip="198.51.100.3")]).splitlines()
+    cut[0] = f'"ts":{dt.datetime(2026, 12, 5, 9, 0).timestamp()}'        # the new log starts in the middle of that day
+    monkeypatch.setattr(r, "run_ssh", lambda *_: (0, "\n".join(cut) + "\n"))
+    assert run("visits", "partner-plan", "--product", "myapp") == 0
+    assert "lost part of 2026-12-05: at least this many" in capsys.readouterr().out
+    c = r.load_campaigns(store)["myapp:partner-plan"]
+    assert c["days"]["2026-12-05"] == {"visits": 2, "bots": 0, "pulled": c["days"]["2026-12-05"]["pulled"],
+                                       "at_least": True}
+    assert run("results") == 0
+    assert "at least this many on 2026-12-05" in capsys.readouterr().out
+
+
 def test_a_covered_day_takes_the_new_count(store):
     store.config_path.write_text(SOURCE)
     r.pull_visits(store, "myapp", "partner-plan", NOW, run=fake([line(), line(ip="198.51.100.2")]))
@@ -307,8 +386,9 @@ def test_since_only_moves_the_window_back():
     assert r.window_start({}, "", "2026-12-10") == "2026-11-12"
 
 
-@pytest.mark.parametrize("reply", [(255, ""), (0, ""), (0, "---\n" + r.END + "\n"),
-                                   (0, '"ts":1.0\n---\n'), (0, "permission denied\n---\n" + r.END + "\n")])
+@pytest.mark.parametrize("reply", [(255, ""), (0, ""), (0, "---\n" + r.END + " 0\n"),
+                                   (0, '"ts":1.0\n---\n'), (0, "permission denied\n---\n" + r.END + " 0\n"),
+                                   (0, '"ts":1.0\n---\n' + r.END + " 1\n")])
 def test_silence_is_not_zero_visits(store, reply):
     store.config_path.write_text(SOURCE)
     with pytest.raises(growth.GrowthError):

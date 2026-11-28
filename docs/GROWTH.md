@@ -452,7 +452,9 @@ A visit is one client (address and user agent) on one local day that loaded a pa
 that serves the page from its own cache is not seen. The log lines are counted in memory; only daily counts are saved.
 The first pull counts 28 days back (`--since` moves the start earlier). Docker drops the log when the container is
 recreated, so pull at least weekly during a campaign: a counted day is never lowered by a shorter log, and a window the
-log does not cover is printed as a lower bound. `--dry` prints the remote command and sends nothing.
+log does not cover is printed as a lower bound. So is a day the log lost part of when both pulls saw visits on it: no
+addresses are kept, so the two sets cannot be joined. A log read that fails counts nothing. `--dry` prints the remote
+command and sends nothing.
 
 ### Installs and store numbers
 
