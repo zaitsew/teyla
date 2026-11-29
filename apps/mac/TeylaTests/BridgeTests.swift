@@ -280,6 +280,20 @@ final class BridgeTransportTests: XCTestCase {
         XCTAssertEqual(path, "bridge")
     }
 
+    func testAnAnswerThatLeavesTheQuestionOpenKeepsItsClosedFlagThroughTheBridge() async throws {
+        let verdict = #"{"ok": true, "via": "opened", "detail": "pasted", "id": "q1", "closed": false}"#
+        StubBridge.reset { _, _ in (200, ["exit": 0, "stdout_b64": b64(verdict), "stderr_b64": "", "timed_out": false]) }
+        let cli = TeylaCLI(env: [:], home: "/nonexistent", transport: transport())
+        let result = try await cli.answer(id: "q1", text: "yes")
+        XCTAssertTrue(result.ok)
+        XCTAssertFalse(result.closed, "the card stays: the stdout verdict crosses the bridge unchanged")
+        // A CLI that predates `closed` reads as closed when ok.
+        let old = #"{"ok": true, "via": "claude-bg", "detail": "", "id": "q1"}"#
+        StubBridge.reset { _, _ in (200, ["exit": 0, "stdout_b64": b64(old), "stderr_b64": "", "timed_out": false]) }
+        let before = try await cli.answer(id: "q1", text: "yes")
+        XCTAssertTrue(before.closed)
+    }
+
     func testLedgerAndDraftsAreReadThroughTheBridge() async throws {
         let ledger = "{\"product\":\"widget\",\"ev\":\"published\"}\n"
         StubBridge.reset { request, body in
