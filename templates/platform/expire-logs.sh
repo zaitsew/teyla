@@ -13,8 +13,11 @@ set -euo pipefail
 CONTAINER="${CADDY_CONTAINER:-caddy}"
 LOG_DIR="${LOG_DIR:-/data/logs}"
 
-# Runs inside the proxy container: the log files belong to root there.
-docker exec -i "$CONTAINER" sh -s -- "$LOG_DIR" <<'SH'
+# A short-lived container with the proxy's volumes: the log files belong to root there, and
+# this also works while the proxy is stopped.
+image=$(docker inspect -f '{{.Config.Image}}' "$CONTAINER")
+docker run --rm -i --pull never --network none --volumes-from "$CONTAINER" \
+	--entrypoint sh "$image" -s -- "$LOG_DIR" <<'SH'
 dir=$1
 [ -d "$dir" ] || exit 0
 cutoff=$(($(date +%s) - 89 * 86400))

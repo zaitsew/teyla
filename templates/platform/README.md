@@ -42,7 +42,9 @@ than 90 days.
 - `docker logs caddy` shows start-up lines only.
 - Read errors: `docker exec caddy tail -n 50 /data/logs/caddy/error.log`.
 - A `log` block that writes to `stdout`, or one with no filter, breaks both limits.
-- `expire-logs.sh` runs daily from the deploy user's crontab and covers a log nobody writes to.
+- `expire-logs.sh` runs daily from the deploy user's crontab and covers a log nobody writes to. It
+  starts its own short-lived container, so it also works while the proxy is stopped.
+- A first path segment with a digit or a capital letter (`/v1`, a token) is not kept in these logs.
 
 **Changing the root config on a running box.** `/srv/Caddyfile` is mounted as a single file:
 write into it (`cp new /srv/Caddyfile`), never `mv` over it, or the container keeps the old
