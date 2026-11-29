@@ -440,7 +440,7 @@ class Runs:
 
 # --- reading files ----------------------------------------------------------------------------------
 
-READ_FILES = frozenset({"config.toml", "growth/ledger.jsonl", "growth/targets.toml", "gtm/goals.toml"})
+READ_FILES = frozenset({"config.toml", "console-cache.json", "growth/ledger.jsonl", "growth/targets.toml", "gtm/goals.toml"})
 ITEMS_DIR = "growth/items"
 ITEM_SUFFIXES = (".json", ".toml", ".md")
 

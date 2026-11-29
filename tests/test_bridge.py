@@ -602,3 +602,11 @@ def test_a_revoke_in_another_process_is_not_undone_by_a_pairing(tmp_path):
     assert len(rows) <= 1
     assert stat.S_IMODE(bridge.tokens_path().stat().st_mode) == 0o600
     assert stat.S_IMODE(bridge.lock_path().stat().st_mode) == 0o600
+
+
+def test_read_console_cache(server, token, home):
+    assert read(server, token, "console-cache.json")[0] == 404
+    (home / "console-cache.json").write_text('{"a":1}')
+    code, out = read(server, token, "console-cache.json")
+    assert code == 200 and b64d(out["content_b64"]) == '{"a":1}'
+    assert read(server, token, "console-cache.json.bak")[0] == 403
