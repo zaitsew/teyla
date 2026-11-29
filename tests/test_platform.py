@@ -381,7 +381,7 @@ def test_platform_templates_exist_and_shell_scripts_parse():
     import subprocess
     root = teyla.templates_dir() / "platform"
     for name in ("platform.toml", "Caddyfile", "README.md",
-                 "setup-server.sh", "add-product.sh", "provision-droplet.sh"):
+                 "setup-server.sh", "add-product.sh", "provision-droplet.sh", "expire-logs.sh"):
         assert (root / name).exists(), name
     for sh in sorted(root.glob("*.sh")):
         r = subprocess.run(["bash", "-n", str(sh)], capture_output=True, text=True)
@@ -391,6 +391,72 @@ def test_platform_templates_exist_and_shell_scripts_parse():
 def test_caddyfile_imports_each_product_block():
     text = (teyla.templates_dir() / "platform" / "Caddyfile").read_text()
     assert "import /srv/*/Caddyfile" in text
+
+
+def test_caddyfile_keeps_the_proxys_own_log_filtered_and_rolled():
+    text = (teyla.templates_dir() / "platform" / "Caddyfile").read_text()
+    runtime, errors = text.split("log default {", 1)[1].split("log errors {", 1)
+    errors = errors.split("(common)", 1)[0]
+    assert "exclude http.log.error" in runtime and "include http.log.error" in errors
+    assert 'message_key ""' in errors               # an error's message can quote an address
+    # With handle_errors on any site, Caddy logs every handled error (a 502 too) at debug level.
+    assert "level DEBUG" in errors and "level DEBUG" not in runtime
+    for block in (runtime, errors):
+        assert "output file /data/logs/caddy/" in block and "roll_keep_for 2112h" in block
+        for drop in ("request>remote_ip", "request>client_ip", "request>headers", "resp_headers", "remote_addr"):
+            assert f"{drop} delete" in block, drop
+        assert "request>uri multi_regexp" in block
+
+    def fields(block):                              # up to the line that closes `fields {`
+        return block.split("fields {", 1)[1].split("\n\t\t\t}\n", 1)[0]
+    assert fields(runtime) == fields(errors) and "error regexp" in fields(errors)
+
+
+def test_proxy_log_keeps_a_first_path_segment_only_when_it_is_a_listed_route():
+    import re
+    text = (teyla.templates_dir() / "platform" / "Caddyfile").read_text()
+    pattern = re.search(r"request>uri multi_regexp \{\n\s+regexp (\S+) ", text).group(1)
+
+    def logged(uri):
+        return re.sub(pattern, lambda m: "".join(g or "" for g in m.groups()), uri, count=1).split("?")[0]
+    assert logged("/api/x/y?k=1") == "/api"
+    assert logged("/.well-known/x") == "/.well-known"
+    assert logged("/mcp") == "/mcp"
+    assert logged("/") == "/"
+    for secret in ("/Zq8xTOKEN", "/deadbeefdeadbeef", "/reset", "/b/cancel/key", "/apikey123", "/mcp-token/x",
+                   "http://other/x"):
+        assert logged(secret) == "", secret
+
+
+def test_expire_logs_removes_only_files_with_an_old_line(tmp_path):
+    import gzip
+    import os
+    import subprocess
+    import time
+    logs, bin_dir = tmp_path / "logs", tmp_path / "bin"
+    (logs / "site").mkdir(parents=True)
+    bin_dir.mkdir()
+    docker = bin_dir / "docker"                      # `docker run ... --entrypoint sh IMAGE -s -- DIR`, run here
+    docker.write_text('#!/bin/sh\n[ "$1" = inspect ] && { echo image; exit 0; }\n'
+                      'while [ "$1" != -s ]; do shift; done\nexec sh "$@"\n')
+    docker.chmod(0o755)
+    now = int(time.time())
+    old, young = now - 90 * 86400, now - 88 * 86400
+
+    def line(ts):
+        return f'{{"level":"info","ts":{ts}.5,"msg":"x"}}\n'
+    (logs / "site" / "access.log").write_text(line(old) + line(now))
+    (logs / "site" / "access-new.log").write_text(line(young))
+    (logs / "site" / "access-old.log.gz").write_bytes(gzip.compress(line(old).encode()))
+    (logs / "site" / "empty-old.log").write_text("")
+    os.utime(logs / "site" / "empty-old.log", (old, old))
+    (logs / "site" / "empty-new.log").write_text("")
+    (logs / "site" / "notes.txt").write_text(line(old))
+    script = teyla.templates_dir() / "platform" / "expire-logs.sh"
+    env = {**os.environ, "PATH": f"{bin_dir}{os.pathsep}{os.environ['PATH']}", "LOG_DIR": str(logs)}
+    r = subprocess.run(["bash", str(script)], capture_output=True, text=True, env=env)
+    assert r.returncode == 0, r.stderr
+    assert sorted(p.name for p in (logs / "site").iterdir()) == ["access-new.log", "empty-new.log", "notes.txt"]
 
 
 def test_no_secret_value_is_ever_shipped_in_the_template():

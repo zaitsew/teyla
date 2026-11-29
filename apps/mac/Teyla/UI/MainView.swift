@@ -110,12 +110,29 @@ private struct DetailView: View {
         #if STORE
             // Under the toolbar, above the page: the sample is never taken for the owner's own data.
             .safeAreaInset(edge: .top, spacing: 0) {
-                if model.store.isSample { SampleBanner() } else if !model.bridge.isConnected && model.bridge.state != .checking { BridgeBanner() }
+                if model.store.isSample {
+                    SampleBanner()
+                } else if !model.bridge.isConnected && model.bridge.state != .checking && model.route.showsBridgeBanner {
+                    BridgeBanner()
+                }
             }
         #endif
     }
 
     @ViewBuilder private var page: some View {
+        #if STORE
+        // Not paired with the bridge: a section that needs it shows the Connect page, not an empty page.
+        if !model.bridge.isConnected && (model.route.needsBridge || model.route == .connect) {
+            BridgeConnectPage()
+        } else {
+            routed
+        }
+        #else
+        routed
+        #endif
+    }
+
+    @ViewBuilder private var routed: some View {
         switch model.route {
         case .today: TodayView()
         case .home: HomeView()
@@ -128,6 +145,8 @@ private struct DetailView: View {
         case .money: MoneyView()
         case .operations: OperationsView()
         case .product(let id): ProductPageView(id: id)
+        // Only the store build routes here, and only until it is connected; the route resets to the first page then.
+        case .connect: HomeView()
         }
     }
 }
@@ -138,12 +157,22 @@ private struct SidebarView: View {
     @Environment(AppModel.self) private var model
     @Environment(\.openSettings) private var openSettings
 
+    /// The store build, not paired with the bridge: the admin sections are listed with a lock and open the Connect page.
+    private var locked: Bool {
+        #if STORE
+        return !model.bridge.isConnected
+        #else
+        return false
+        #endif
+    }
+
     var body: some View {
         // The diagnosis page has no row of its own: Operations stays selected while it shows.
         List(selection: Binding(get: { model.route == .diagnosis ? .operations : model.route }, set: { model.go($0 ?? .home) })) {
-            if model.capabilities.console {
+            if model.capabilities.console || locked {
                 Label("Today", systemImage: "sun.max")
-                    .badge(model.todayPage.today.map { TodayLogic.waitingTotal($0) } ?? 0)
+                    .lockBadge(locked)
+                    .badge(locked ? 0 : (model.todayPage.today.map { TodayLogic.waitingTotal($0) } ?? 0))
                     .tag(AppRoute.today)
             }
             Label("Home", systemImage: "house")
@@ -153,16 +182,20 @@ private struct SidebarView: View {
                 .tag(AppRoute.decisions)
             Label("Products", systemImage: "square.grid.2x2")
                 .tag(AppRoute.portfolio)
-            if model.capabilities.console {
+            if model.capabilities.console || locked {
                 Section {
                     Label(ConsoleText.growth.title, systemImage: ConsoleText.growth.symbol)
+                        .lockBadge(locked)
                         .tag(AppRoute.growth)
                     Label(ConsoleText.money.title, systemImage: ConsoleText.money.symbol)
+                        .lockBadge(locked)
                         .tag(AppRoute.money)
                     Label(ConsoleText.operations.title, systemImage: ConsoleText.operations.symbol)
-                        .badge(model.console.operationsBadge.map { Text($0) })
+                        .badge(locked ? nil : model.console.operationsBadge.map { Text($0) })
+                        .lockBadge(locked)
                         .tag(AppRoute.operations)
                     Label(ConsoleText.playbook.title, systemImage: ConsoleText.playbook.symbol)
+                        .lockBadge(locked)
                         .tag(AppRoute.playbook)
                 }
             }
@@ -191,6 +224,24 @@ private struct SidebarView: View {
             .padding(.horizontal, Space.m)
             .padding(.vertical, Space.m)
             .help("Settings (⌘,)")
+        }
+    }
+}
+
+private extension View {
+    /// A small lock after the row's title while its section waits for the bridge.
+    @ViewBuilder func lockBadge(_ locked: Bool) -> some View {
+        if locked {
+            HStack {
+                self
+                Spacer(minLength: Space.s)
+                Image(systemName: "lock.fill")
+                    .font(Typo.caption)
+                    .foregroundStyle(Palette.textSecondary)
+                    .accessibilityLabel("Needs the bridge")
+            }
+        } else {
+            self
         }
     }
 }

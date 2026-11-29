@@ -1,76 +1,115 @@
 import AppKit
 import SwiftUI
 
-/// "Connect to the teyla CLI on this Mac": the store build's first step, and its status in Settings. It talks to the
-/// `teyla bridge` agent on 127.0.0.1 (apps/mac/README.md). Both views read `AppModel.bridge`.
+/// The steps to connect this app to the `teyla bridge` agent on this Mac. Shared by the Connect page, the first-run screen and
+/// Settings. Reads `AppModel.bridge`, or `override` for a preview of a state this Mac is not in.
 struct BridgeCard: View {
     @Environment(AppModel.self) private var model
     @State private var copied = false
+    var override: BridgeConnection?
+
+    private static let fallback = "teyla bridge pending"
+    private static let approve = "teyla bridge approve <code>"
 
     var body: some View {
-        let bridge = model.bridge
+        let bridge = override ?? model.bridge
         VStack(spacing: Space.m) {
-            Text("Connect to the teyla CLI on this Mac")
-                .font(Typo.cardTitle)
-            switch bridge.state {
+            switch bridge.stage {
             case .checking:
                 ProgressView().controlSize(.small)
-            case .down:
-                Text("Teyla runs its commands through a small agent on this Mac. It is not running yet. Run this once in Terminal:")
+            case .notInstalled:
+                Text("1. Install the bridge")
+                    .font(Typo.cardTitle)
+                Text("Run this once in Terminal. The bridge starts by itself after that.")
                     .foregroundStyle(Palette.textSecondary)
                     .multilineTextAlignment(.center)
                     .fixedSize(horizontal: false, vertical: true)
-                HStack(spacing: Space.s) {
-                    Text(BridgeTransport.installCommand)
-                        .font(Typo.code)
-                        .textSelection(.enabled)
-                    Button(copied ? "Copied" : "Copy") {
-                        StoreSetup.copy(BridgeTransport.installCommand)
-                        copied = true
-                    }
-                    .controlSize(.small)
-                }
+                commandRow(BridgeTransport.installCommand)
                 Button {
                     Task { await bridge.probe() }
                 } label: {
-                    Label("Retry", systemImage: "arrow.clockwise")
+                    Label("Check again", systemImage: "arrow.clockwise")
                         .padding(.horizontal, Space.m)
                 }
-                .buttonStyle(.borderedProminent)
                 .controlSize(.large)
-            case .needsPairing:
-                Text("The agent is running. Connect once; the next dialog asks you to allow this app.")
-                    .foregroundStyle(Palette.textSecondary)
-                    .multilineTextAlignment(.center)
-                connectButton(bridge)
-            case .pairing:
-                ProgressView().controlSize(.small)
-                Text("Click Allow in the dialog.")
+                Text("2. Connect")
                     .font(Typo.cardTitle)
-                Text("If no dialog appeared, run teyla bridge pending in Terminal.")
+                    .foregroundStyle(Palette.textSecondary)
+                connectButton(bridge, title: "Connect").disabled(true)
+            case .idle:
+                connectButton(bridge, title: "Connect")
+                if let notice = bridge.notice { warning(notice) }
+            case .waiting:
+                waiting(bridge)
+            case .denied:
+                warning("You clicked Deny.")
+                connectButton(bridge, title: "Try again")
+            case .timedOut:
+                warning("No answer within 2 minutes. The dialog may be behind other windows.")
+                connectButton(bridge, title: "Try again")
+                Text("Or approve it in Terminal:")
                     .font(Typo.caption)
                     .foregroundStyle(Palette.textSecondary)
+                commandRow(Self.fallback)
+                commandRow(Self.approve)
+            case .failed(let text):
+                warning(text)
+                connectButton(bridge, title: "Try again")
             case .connected:
                 Label("Connected", systemImage: "checkmark.circle.fill")
                     .foregroundStyle(Palette.saving)
-            }
-            if let notice = bridge.notice {
-                Label(notice, systemImage: "exclamationmark.triangle.fill")
-                    .font(Typo.caption)
-                    .foregroundStyle(Palette.danger)
-                    .fixedSize(horizontal: false, vertical: true)
-                    .textSelection(.enabled)
             }
         }
         .frame(maxWidth: Space.readingWidth)
         .onChange(of: bridge.state) { _, _ in copied = false }
     }
 
-    private func connectButton(_ bridge: BridgeConnection) -> some View {
+    private func waiting(_ bridge: BridgeConnection) -> some View {
+        VStack(spacing: Space.m) {
+            ProgressView().controlSize(.small)
+            Text("A macOS dialog asks you to Allow Teyla for Mac. Click Allow.")
+                .font(Typo.cardTitle)
+                .multilineTextAlignment(.center)
+            if let start = bridge.pairingStarted {
+                TimelineView(.periodic(from: .now, by: 1)) { context in
+                    Text("\(BridgeConnection.secondsLeft(since: start, now: context.date)) s left")
+                        .font(Typo.caption)
+                        .monospacedDigit()
+                        .foregroundStyle(Palette.textSecondary)
+                }
+            }
+            Button("Cancel") { bridge.cancelPairing() }
+                .controlSize(.large)
+        }
+    }
+
+    private func commandRow(_ command: String) -> some View {
+        HStack(spacing: Space.s) {
+            Text(command)
+                .font(Typo.code)
+                .textSelection(.enabled)
+            Button(copied ? "Copied" : "Copy") {
+                StoreSetup.copy(command)
+                copied = true
+            }
+            .controlSize(.small)
+        }
+    }
+
+    private func warning(_ text: String) -> some View {
+        Label(text, systemImage: "exclamationmark.triangle.fill")
+            .font(Typo.body)
+            .foregroundStyle(Palette.danger)
+            .multilineTextAlignment(.center)
+            .fixedSize(horizontal: false, vertical: true)
+            .textSelection(.enabled)
+    }
+
+    private func connectButton(_ bridge: BridgeConnection, title: String) -> some View {
         Button {
             Task { await bridge.connect() }
         } label: {
-            Label("Connect", systemImage: "link")
+            Label(title, systemImage: "link")
                 .padding(.horizontal, Space.m)
         }
         .buttonStyle(.borderedProminent)
@@ -78,43 +117,69 @@ struct BridgeCard: View {
     }
 }
 
-/// Above the page while the app runs on the relay folder alone: the admin sections wait for the bridge.
+/// The detail page of a section that needs the bridge, while this app is not paired with it: one step, in full.
+struct BridgeConnectPage: View {
+    @Environment(AppModel.self) private var model
+    var override: BridgeConnection?
+
+    var body: some View {
+        let store = model.store
+        ScrollView {
+            VStack(spacing: Space.xl) {
+                Image(systemName: "link.circle")
+                    .font(Typo.pageTitle)
+                    .foregroundStyle(Palette.primary)
+                    .accessibilityHidden(true)
+                VStack(spacing: Space.s) {
+                    Text("Connect Teyla to this Mac")
+                        .font(Typo.pageTitle)
+                    Text("The App Store build is sandboxed. It runs teyla commands through the teyla bridge on this Mac.")
+                        .foregroundStyle(Palette.textSecondary)
+                        .multilineTextAlignment(.center)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                .frame(maxWidth: Space.readingWidth)
+                BridgeCard(override: override)
+                if !store.isSample {
+                    Button {
+                        store.useSample()
+                    } label: {
+                        Label("See a sample", systemImage: "play.rectangle")
+                            .padding(.horizontal, Space.m)
+                    }
+                    .controlSize(.large)
+                }
+            }
+            .padding(Space.xxl)
+            .frame(maxWidth: .infinity)
+        }
+        .background(Palette.background)
+    }
+}
+
+/// Above Home, Decisions and Products while the app runs on the relay folder alone: a short link to the Connect page.
 struct BridgeBanner: View {
     @Environment(AppModel.self) private var model
 
     var body: some View {
-        let bridge = model.bridge
-        HStack(spacing: Space.s) {
-            Image(systemName: "link.badge.plus")
-                .foregroundStyle(Palette.primary)
-                .accessibilityHidden(true)
-            Text(text(bridge.state))
-                .font(Typo.body.weight(.medium))
-            Spacer(minLength: Space.s)
-            switch bridge.state {
-            case .needsPairing:
-                Button("Connect") { Task { await bridge.connect() } }.controlSize(.small)
-            case .down:
-                Button("Copy command") { StoreSetup.copy(BridgeTransport.installCommand) }.controlSize(.small)
-                Button("Retry") { Task { await bridge.probe() } }.controlSize(.small)
-            default:
-                EmptyView()
+        Button {
+            model.go(.connect)
+        } label: {
+            HStack(spacing: Space.s) {
+                Image(systemName: "link.badge.plus")
+                    .foregroundStyle(Palette.primary)
+                    .accessibilityHidden(true)
+                Text("Connect to open every section →")
+                    .font(Typo.body.weight(.medium))
+                Spacer(minLength: Space.s)
             }
+            .padding(.horizontal, Space.l)
+            .padding(.vertical, Space.s)
+            .background(Palette.primaryTint)
+            .overlay(alignment: .bottom) { Divider() }
+            .contentShape(Rectangle())
         }
-        .padding(.horizontal, Space.l)
-        .padding(.vertical, Space.s)
-        .background(Palette.primaryTint)
-        .overlay(alignment: .bottom) { Divider() }
-        .accessibilityElement(children: .combine)
-    }
-
-    private func text(_ state: BridgeConnection.State) -> String {
-        switch state {
-        case .down: return "Growth, Money, Operations and the rest need the teyla agent: run \(BridgeTransport.installCommand)"
-        case .needsPairing: return "Connect to the teyla CLI on this Mac to open every section"
-        case .pairing: return "Click Allow in the dialog"
-        case .checking, .connected: return ""
-        }
+        .buttonStyle(.plain)
     }
 }
 
