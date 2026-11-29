@@ -224,6 +224,8 @@ struct Totals: Decodable, Equatable, Sendable {
 struct Ask: Decodable, Equatable, Identifiable, Sendable {
     var id: String
     var kind: String
+    /// A desktop session's own status summary (kind "blocked"): the session did not ask it in its chat.
+    var isStatusSummary: Bool { kind == "blocked" }
     var product: String
     var title: String
     var question: String

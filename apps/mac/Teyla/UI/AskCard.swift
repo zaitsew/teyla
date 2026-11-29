@@ -54,6 +54,12 @@ struct AskCard: View {
     private var question: some View {
         VStack(alignment: .leading, spacing: Space.m) {
             header
+            if ask.isStatusSummary {
+                Label(Format.statusSummaryLabel, systemImage: "text.badge.checkmark")
+                    .font(Typo.caption)
+                    .foregroundStyle(Palette.textSecondary)
+                    .help(Format.statusSummaryHelp)
+            }
             Text(ask.question)
                 .font(Typo.cardTitle)
                 .fixedSize(horizontal: false, vertical: true)
@@ -147,13 +153,24 @@ struct AskCard: View {
     private var actions: some View {
         VStack(alignment: .leading, spacing: Space.m) {
             FlowLayout(spacing: Space.s) {
-                if let proposed = ask.proposedAnswer, ask.canUseProposedAnswer, !composing {
-                    Button("Use default") { model.answer(ask, text: proposed) }
+                if ask.isStatusSummary {
+                    Button("Open session") { model.openSession(ask.link, noteKey: ask.id) }
                         .buttonStyle(.borderedProminent)
-                        .help("Send the proposed answer")
+                        .disabled(ask.link.isEmpty)
+                }
+                if let proposed = ask.proposedAnswer, ask.canUseProposedAnswer, !composing {
+                    if ask.isStatusSummary {
+                        Button("Use default") { model.answer(ask, text: proposed) }
+                            .buttonStyle(.bordered)
+                            .help("Send the proposed answer")
+                    } else {
+                        Button("Use default") { model.answer(ask, text: proposed) }
+                            .buttonStyle(.borderedProminent)
+                            .help("Send the proposed answer")
+                    }
                 }
                 ForEach(Array(ask.options.enumerated()), id: \.offset) { index, option in
-                    if index == 0 && !composing && !(ask.canUseProposedAnswer) {
+                    if index == 0 && !composing && !(ask.canUseProposedAnswer) && !ask.isStatusSummary {
                         Button(option) { model.answer(ask, text: option) }
                             .buttonStyle(.borderedProminent)
                     } else {
@@ -163,7 +180,9 @@ struct AskCard: View {
                 }
                 if !composing {
                     // With no options the written answer is the only action, so it leads.
-                    if ask.options.isEmpty && !ask.canUseProposedAnswer {
+                    if ask.isStatusSummary {
+                        Button("Reply…", action: beginComposing).buttonStyle(.bordered)
+                    } else if ask.options.isEmpty && !ask.canUseProposedAnswer {
                         Button("Answer…", action: beginComposing).buttonStyle(.borderedProminent)
                     } else {
                         Button("Answer…", action: beginComposing).buttonStyle(.bordered)
@@ -178,7 +197,7 @@ struct AskCard: View {
     private var composer: some View {
         VStack(alignment: .leading, spacing: Space.xs) {
             HStack(spacing: Space.s) {
-                TextField("Write an answer", text: $draft, axis: .vertical)
+                TextField(ask.isStatusSummary ? "Write a reply" : "Write an answer", text: $draft, axis: .vertical)
                     .textFieldStyle(.roundedBorder)
                     .lineLimit(1...5)
                     .focused($fieldFocused)

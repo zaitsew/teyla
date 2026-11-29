@@ -123,6 +123,10 @@ enum Format {
         }
     }
 
+    /// The label on a card that is a session's status summary, not a question.
+    static let statusSummaryLabel = "Session status · not asked in the chat"
+    static let statusSummaryHelp = "Claude's summary of where this session stopped. The session did not ask this in its chat; a reply reaches it like an answer."
+
     /// The note on a card whose answer left the question open (`closed` false).
     static func pendingLine(via: String, detail: String) -> String {
         if via == "opened" {
