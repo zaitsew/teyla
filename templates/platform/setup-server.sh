@@ -3,7 +3,7 @@
 #
 # Run as root, once, over ssh:
 #
-#     scp setup-server.sh Caddyfile root@<host>:/root/
+#     scp setup-server.sh Caddyfile expire-logs.sh root@<host>:/root/
 #     ssh root@<host> 'bash /root/setup-server.sh'
 #
 # Idempotent: every step checks before it acts, so a second run is a no-op and a
@@ -76,18 +76,14 @@ log "layout under ${COMPOSE_ROOT}"
 install -d -m 0755 -o "${DEPLOY_USER}" -g "${DEPLOY_USER}" "${COMPOSE_ROOT}"
 install -d -m 0755 -o "${DEPLOY_USER}" -g "${DEPLOY_USER}" "${COMPOSE_ROOT}/caddy_data" "${COMPOSE_ROOT}/caddy_config"
 
-if [ ! -f "${COMPOSE_ROOT}/Caddyfile" ]; then
-  if [ -f "$(dirname "$0")/Caddyfile" ]; then
-    install -m 0644 -o "${DEPLOY_USER}" -g "${DEPLOY_USER}" "$(dirname "$0")/Caddyfile" "${COMPOSE_ROOT}/Caddyfile"
-  else
-    cat > "${COMPOSE_ROOT}/Caddyfile" <<'EOF'
-{
-	email {$ACME_EMAIL}
-}
-import /srv/*/Caddyfile
-EOF
-    chown "${DEPLOY_USER}:${DEPLOY_USER}" "${COMPOSE_ROOT}/Caddyfile"
+for f in Caddyfile expire-logs.sh; do
+  if [ ! -f "$(dirname "$0")/$f" ]; then
+    echo "copy ${f} next to this script first: it holds the proxy's log limits" >&2
+    exit 1
   fi
+done
+if [ ! -f "${COMPOSE_ROOT}/Caddyfile" ]; then
+  install -m 0644 -o "${DEPLOY_USER}" -g "${DEPLOY_USER}" "$(dirname "$0")/Caddyfile" "${COMPOSE_ROOT}/Caddyfile"
 fi
 
 # The root stack: the proxy, plus every product's own compose file. A fresh server has no
@@ -108,6 +104,13 @@ services:
     ports:
       - "80:80"
       - "443:443"
+    # Caddy logs to files under /data/logs (see the Caddyfile). Only its start-up lines
+    # reach this log, which Docker can cap by size, not by age.
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
     volumes:
       - ${COMPOSE_ROOT}/Caddyfile:/etc/caddy/Caddyfile:ro
       - ${COMPOSE_ROOT}:/srv:ro
@@ -127,6 +130,12 @@ fi
 log "starting the proxy"
 docker network inspect apps >/dev/null 2>&1 || docker network create apps >/dev/null
 ( cd "${COMPOSE_ROOT}" && docker compose up -d )
+
+log "log expiry"
+install -m 0755 -o "${DEPLOY_USER}" -g "${DEPLOY_USER}" "$(dirname "$0")/expire-logs.sh" "${COMPOSE_ROOT}/expire-logs.sh"
+cron_line="30 0 * * * ${COMPOSE_ROOT}/expire-logs.sh 2>&1 | logger -t expire-logs"
+{ crontab -u "${DEPLOY_USER}" -l 2>/dev/null | grep -vF "/expire-logs.sh" || true; echo "${cron_line}"; } |
+  crontab -u "${DEPLOY_USER}" -
 
 log "done"
 cat <<EOF

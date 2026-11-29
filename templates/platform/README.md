@@ -9,7 +9,7 @@ is two commands and a DNS record.
 3. bash provision-droplet.sh --yes                        # creates the droplet, prints its IP
 4. host = "<ip>" in ~/.teyla/platform.toml                # so `teyla platform` stops asking
 5. DNS: A record *.<your domain> → <ip>                   # Caddy gets the certificate itself
-6. scp setup-server.sh Caddyfile root@<ip>:/root/
+6. scp setup-server.sh Caddyfile expire-logs.sh root@<ip>:/root/
 7. ssh root@<ip> 'bash /root/setup-server.sh'             # docker, ufw, deploy user, proxy
 8. ssh deploy@<ip>                                        # root is done; never needed again
 9. bash add-product.sh <name> <port> --domain <domain>    # from the product's checkout
@@ -27,6 +27,31 @@ Each product repo ships three fragments in `deploy/droplet/`, which step 9 rende
 
 `{{name}}`, `{{port}}` and `{{domain}}` are substituted; nothing else is touched, and a
 file that already exists is kept, so hand-edits on the server survive a re-run.
+
+## Logs
+
+The proxy keeps no client address, no full request address and no key, and no line longer
+than 90 days.
+
+| log | file in the `caddy` container | holds |
+|---|---|---|
+| runtime | `/data/logs/caddy/runtime.log` | Caddy's own messages; requests to a hostname no site claims |
+| errors | `/data/logs/caddy/error.log` | handler errors: status, source line, filtered request, no message text |
+| one site | `/data/logs/<name>/access.log` | only if the site block has a `log` directive; copy the filter and rolling settings from the `Caddyfile` here |
+
+- `docker logs caddy` shows start-up lines only.
+- Read errors: `docker exec caddy tail -n 50 /data/logs/caddy/error.log`.
+- A `log` block that writes to `stdout`, or one with no filter, breaks both limits.
+- `expire-logs.sh` runs daily from the deploy user's crontab and covers a log nobody writes to. It
+  starts its own short-lived container, so it also works while the proxy is stopped.
+- These logs keep a first path segment only if the `Caddyfile` rule lists it (`/api`, `/assets`, `/mcp`, `/oauth`,
+  `/healthz`, `/_next`, `/.well-known`). Add a route name there, never a pattern: a segment may be a token.
+
+**Changing the root config on a running box.** `/srv/Caddyfile` is mounted as a single file:
+write into it (`cp new /srv/Caddyfile`), never `mv` over it, or the container keeps the old
+one. Keep a copy, then `docker exec caddy caddy validate --config /etc/caddy/Caddyfile
+--adapter caddyfile`, then `docker exec caddy caddy reload --config /etc/caddy/Caddyfile`.
+If either fails, `cp` the copy back and reload.
 
 **Why one box.** Long-running work — a poller, a queue worker, a scheduler — cannot live
 in a serverless function and must not live on your laptop, which sleeps and travels. It

@@ -189,6 +189,6 @@ else
   echo "     (a wildcard *.<your domain> -> ${IP} covers every product with one record, at"
   echo "     the cost of resolving every subdomain whether you meant it to or not)"
 fi
-echo "  2. scp setup-server.sh Caddyfile root@${IP}:/root/ && ssh root@${IP} 'bash /root/setup-server.sh'"
+echo "  2. scp setup-server.sh Caddyfile expire-logs.sh root@${IP}:/root/ && ssh root@${IP} 'bash /root/setup-server.sh'"
 echo "  3. put the IP in your platform manifest:  host = \"${IP}\"  in ${MANIFEST}"
 echo "  4. ssh ${SSH_USER}@${IP} and add the first product with add-product.sh"
