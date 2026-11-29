@@ -553,6 +553,11 @@ final class BridgeConnectStageTests: XCTestCase {
         await again.value
     }
 
+    func testShellFallbackNamesThePendingAndApproveCommands() {
+        XCTAssertEqual(BridgeConnection.shellPending, "teyla bridge pending")
+        XCTAssertEqual(BridgeConnection.shellApprove, "teyla bridge approve <code>")
+    }
+
     func testAnotherErrorShowsItsText() async {
         StubBridge.reset(pingOrPair { _, _ in (429, ["error": "x"]) })
         let bridge = connection()
