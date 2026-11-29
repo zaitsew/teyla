@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- **`teyla bridge` logs why a pairing or a request failed.** `bridge.log` now has `pair request CODE from CLIENT (DEVICE)`, `pair CODE allowed|denied|timed out|cancelled`, `pair refused: another request is pending`, `dialog shown` and `dialog failed (exit N): ...` (osascript stderr), and one `refused STATUS METHOD PATH: reason` line per refusal (origin, host, token, command with argv0 only, path, body). Tokens, hashes, stdin and later argv never reach the log; network strings lose control characters and stop at 80. `teyla bridge status` adds `last pairing: timed out at 08:12` (and `last_pairing` in `--json`).
+
 ## 0.63.0 — 2026-11-29
 
 - **The Mac TestFlight build is the full app through `teyla bridge`.** `TeylaStore` (build 6, named Teyla) now compiles every admin section and talks to the `teyla bridge` launchd agent on `127.0.0.1:47321` instead of spawning the CLI: `TeylaCLI` runs over a `CommandTransport` (`ProcessTransport` in the full app, `BridgeTransport` with a keychain bearer token, base64 stdin/stdout and one retry on the same `request_id` in the store build). First run: Connect, then Allow in the dialog; without the agent the app shows `teyla bridge install` and keeps the relay-folder mode. 401 clears the token. Entitlement `network.client`; `[[release.store_target]]` is no longer frozen.
