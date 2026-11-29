@@ -36,11 +36,13 @@ than 90 days.
 | log | file in the `caddy` container | holds |
 |---|---|---|
 | runtime | `/data/logs/caddy/runtime.log` | Caddy's own messages; requests to a hostname no site claims |
-| errors | `/data/logs/caddy/error.log` | handler errors: status, source line, filtered request, no message text |
+| errors | `/data/logs/caddy/error.log` | handler errors, 4xx and 5xx: status, source line, filtered request, no message text |
 | one site | `/data/logs/<name>/access.log` | only if the site block has a `log` directive; copy the filter and rolling settings from the `Caddyfile` here |
 
 - `docker logs caddy` shows start-up lines only.
 - Read errors: `docker exec caddy tail -n 50 /data/logs/caddy/error.log`.
+- Find server errors: `docker exec caddy grep -E '"status":5' /data/logs/caddy/error.log`. Keep the log at
+  `level DEBUG`: with `handle_errors` on any site, Caddy logs every handled error at that level.
 - A `log` block that writes to `stdout`, or one with no filter, breaks both limits.
 - `expire-logs.sh` runs daily from the deploy user's crontab and covers a log nobody writes to. It
   starts its own short-lived container, so it also works while the proxy is stopped.

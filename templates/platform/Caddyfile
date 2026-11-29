@@ -18,7 +18,7 @@
 	# Uncomment while testing so a mistake does not burn the real rate limit:
 	# acme_ca https://acme-staging-v02.api.letsencrypt.org/directory
 
-	# The proxy's own log, under the same rules as a site's request log. The container
+	# The proxy's own log, at least as strict as a site's request log. The container
 	# log has no expiry, so everything Caddy says after start goes to two files here.
 	#
 	# Expiry: a new file every midnight (UTC), a closed one is deleted after 88 days.
@@ -71,7 +71,12 @@
 	# A handler error puts the error text, which can quote an address, in the message
 	# itself, and no field filter reaches the message. This log writes no message:
 	# `status`, `err_trace` and the filtered request say what failed.
+	#
+	# DEBUG because once any site on the box has `handle_errors`, Caddy logs every handled
+	# error at that level, a 502 on any site included. It also records handled 4xx errors,
+	# such as a file that is not found.
 	log errors {
+		level DEBUG
 		output file /data/logs/caddy/error.log {
 			roll_size 100MiB
 			roll_at 00:00

@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- **The shared server records failed requests again.** `error.log` in `templates/platform/Caddyfile` now takes debug level: once any site on the box has `handle_errors`, Caddy logs every handled error there, so a 502 was written nowhere. 4xx errors are recorded too; addresses and keys stay out.
 - **The shared server's proxy log obeys the site logs' limits.** `templates/platform/Caddyfile` writes Caddy's own messages and handler errors to rolled files under `/data/logs/caddy/` (deleted within 90 days) with no client address, headers, full request address or error message text; before, they went to the container log, which has no expiry. New `expire-logs.sh` (daily cron) deletes a log file that nothing writes to once its first line is 89 days old. `setup-server.sh` installs it and caps the container log. A running box needs the change applied by hand (README, Logs).
 
 ## 0.63.0 — 2026-11-29
