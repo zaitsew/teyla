@@ -27,9 +27,9 @@
 	#
 	# No client address, no full request address, no keys: addresses and headers are
 	# dropped. Of a request address only `ref=` stays, plus the first path segment when
-	# it is a word of up to 16 lowercase letters, `.`, `_` or `-` (stricter than a site
-	# log: a route may start with a token). Of an error text only its first words and its
-	# closing reason stay. Keep both lists equal.
+	# it is one of the route names listed in the rule. Any other segment may be a token,
+	# so this is a list and not a pattern (stricter than a site log). Of an error text
+	# only its first words and its closing reason stay. Keep both lists equal.
 	log default {
 		output file /data/logs/caddy/runtime.log {
 			roll_size 100MiB
@@ -56,11 +56,11 @@
 				errorVerbose delete
 				msg delete
 				request>uri multi_regexp {
-					regexp ^(?:(/[a-z._-]{0,16})(?:/[^?]*)?($|\?)|[^?]*($|\?)) ${1}${2}${3}
+					regexp ^(?:(/(?:api|assets|mcp|oauth|healthz|_next|\.well-known)?)(?:/[^?]*)?($|\?)|[^?]*($|\?)) ${1}${2}${3}
 					regexp \?(?:(?:[^#]*?&)??(ref=[a-z0-9-]{1,40})(?:[&#]|$))?.*$ ?${1}
 				}
 				uri multi_regexp {
-					regexp ^(?:(/[a-z._-]{0,16})(?:/[^?]*)?($|\?)|[^?]*($|\?)) ${1}${2}${3}
+					regexp ^(?:(/(?:api|assets|mcp|oauth|healthz|_next|\.well-known)?)(?:/[^?]*)?($|\?)|[^?]*($|\?)) ${1}${2}${3}
 					regexp \?(?:(?:[^#]*?&)??(ref=[a-z0-9-]{1,40})(?:[&#]|$))?.*$ ?${1}
 				}
 				error regexp (?s)^([A-Za-z]+(?:\x20[A-Za-z]+){0,3})?.*?((?::\x20(?:i/o\x20timeout|[A-Za-z\x20,-]+))?)$ ${1}${2}
@@ -98,11 +98,11 @@
 				errorVerbose delete
 				msg delete
 				request>uri multi_regexp {
-					regexp ^(?:(/[a-z._-]{0,16})(?:/[^?]*)?($|\?)|[^?]*($|\?)) ${1}${2}${3}
+					regexp ^(?:(/(?:api|assets|mcp|oauth|healthz|_next|\.well-known)?)(?:/[^?]*)?($|\?)|[^?]*($|\?)) ${1}${2}${3}
 					regexp \?(?:(?:[^#]*?&)??(ref=[a-z0-9-]{1,40})(?:[&#]|$))?.*$ ?${1}
 				}
 				uri multi_regexp {
-					regexp ^(?:(/[a-z._-]{0,16})(?:/[^?]*)?($|\?)|[^?]*($|\?)) ${1}${2}${3}
+					regexp ^(?:(/(?:api|assets|mcp|oauth|healthz|_next|\.well-known)?)(?:/[^?]*)?($|\?)|[^?]*($|\?)) ${1}${2}${3}
 					regexp \?(?:(?:[^#]*?&)??(ref=[a-z0-9-]{1,40})(?:[&#]|$))?.*$ ?${1}
 				}
 				error regexp (?s)^([A-Za-z]+(?:\x20[A-Za-z]+){0,3})?.*?((?::\x20(?:i/o\x20timeout|[A-Za-z\x20,-]+))?)$ ${1}${2}

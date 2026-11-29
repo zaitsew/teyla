@@ -410,7 +410,7 @@ def test_caddyfile_keeps_the_proxys_own_log_filtered_and_rolled():
     assert fields(runtime) == fields(errors) and "error regexp" in fields(errors)
 
 
-def test_proxy_log_keeps_a_first_path_segment_only_when_it_is_a_short_word():
+def test_proxy_log_keeps_a_first_path_segment_only_when_it_is_a_listed_route():
     import re
     text = (teyla.templates_dir() / "platform" / "Caddyfile").read_text()
     pattern = re.search(r"request>uri multi_regexp \{\n\s+regexp (\S+) ", text).group(1)
@@ -419,8 +419,10 @@ def test_proxy_log_keeps_a_first_path_segment_only_when_it_is_a_short_word():
         return re.sub(pattern, lambda m: "".join(g or "" for g in m.groups()), uri, count=1).split("?")[0]
     assert logged("/api/x/y?k=1") == "/api"
     assert logged("/.well-known/x") == "/.well-known"
-    assert logged("/b") == "/b"
-    for secret in ("/Zq8xTOKEN", "/9f1c2ab7/edit", "/reset-token-abcdefghijklmnop", "/v1/captures", "http://other/x"):
+    assert logged("/mcp") == "/mcp"
+    assert logged("/") == "/"
+    for secret in ("/Zq8xTOKEN", "/deadbeefdeadbeef", "/reset", "/b/cancel/key", "/apikey123", "/mcp-token/x",
+                   "http://other/x"):
         assert logged(secret) == "", secret
 
 
