@@ -23,9 +23,25 @@ enum AppRoute: Hashable, Sendable {
     /// Teyla's settings in plain groups, and this app's own switches. The Settings window (⌘,) stays.
     case settings
     case product(String)
+    /// The store build's Connect page: what a section that needs the teyla bridge shows until this app is paired with it.
+    case connect
 
     /// The page the window opens on: Today in the admin build (it runs the command), Home in the store build.
     static func initial(capabilities: Capabilities) -> AppRoute { capabilities.console ? .today : .home }
+
+    /// The sections the store build lists with a lock until the bridge is connected: Today and the four admin sections.
+    static let lockedWithoutBridge: [AppRoute] = [.today, .growth, .money, .operations, .playbook]
+
+    /// True when this page cannot be read without the bridge (the store build, not connected): it shows the Connect page.
+    var needsBridge: Bool { Self.lockedWithoutBridge.contains(self) }
+
+    /// Where the store build's "Connect to open every section" link shows: the pages that read the relay folder.
+    var showsBridgeBanner: Bool {
+        switch self {
+        case .home, .decisions, .portfolio: return true
+        default: return false
+        }
+    }
 
     /// The four admin sections that read `teyla console`.
     var isConsole: Bool {
