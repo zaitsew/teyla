@@ -399,6 +399,8 @@ def test_caddyfile_keeps_the_proxys_own_log_filtered_and_rolled():
     errors = errors.split("(common)", 1)[0]
     assert "exclude http.log.error" in runtime and "include http.log.error" in errors
     assert 'message_key ""' in errors               # an error's message can quote an address
+    # With handle_errors on any site, Caddy logs every handled error (a 502 too) at debug level.
+    assert "level DEBUG" in errors and "level DEBUG" not in runtime
     for block in (runtime, errors):
         assert "output file /data/logs/caddy/" in block and "roll_keep_for 2112h" in block
         for drop in ("request>remote_ip", "request>client_ip", "request>headers", "resp_headers", "remote_addr"):
