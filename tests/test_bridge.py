@@ -473,6 +473,28 @@ def test_a_second_request_logs_the_429(server, capsys):
     assert "pair refused: another request is pending" in capsys.readouterr().err
 
 
+def test_a_client_that_leaves_frees_the_pending_request(server, capsys):
+    import socket
+    p = server.server_address[1]
+    body = json.dumps({"client": "Teyla for Mac", "device": "d"}).encode()
+    s = socket.create_connection(("127.0.0.1", p))
+    s.sendall(f"POST /v1/pair HTTP/1.1\r\nHost: 127.0.0.1:{p}\r\nContent-Type: application/json\r\n"
+              f"Content-Length: {len(body)}\r\n\r\n".encode() + body)
+    wait_pending()
+    s.close()
+    for _ in range(60):
+        if bridge.pending() is None:
+            break
+        time.sleep(0.1)
+    assert bridge.pending() is None
+    t, box = pair_in_thread(server)
+    code = wait_pending()["code"]
+    assert cli.main(["bridge", "approve", code]) == 0
+    t.join(10)
+    assert box["r"][0] == 200
+    assert re.search(r"pair \d{6} cancelled \(client left\)\n", capsys.readouterr().err)
+
+
 def test_a_cancelled_request_is_logged(server, monkeypatch, capsys):
     def boom(_s):
         raise KeyboardInterrupt

@@ -23,8 +23,10 @@ import os
 import pathlib
 import re
 import secrets
+import select
 import shlex
 import signal
+import socket
 import subprocess
 import sys
 import threading
@@ -278,7 +280,8 @@ class Pairing:
         self.lock = threading.Lock()
         self.pending: dict | None = None
 
-    def request(self, client: str, device: str) -> tuple[int, dict]:
+    def request(self, client: str, device: str, gone=None) -> tuple[int, dict]:
+        """`gone()` says the client closed its connection; the request is then cancelled and freed."""
         with self.lock:
             if self.pending is not None:
                 _log("pair refused: another request is pending")
@@ -302,8 +305,15 @@ class Pairing:
                 box["decision"] = got
         threading.Thread(target=ask, daemon=True).start()
         deadline = time.monotonic() + PAIR_TIMEOUT_S
+        next_check = time.monotonic() + 0.5
+        left = False
         try:
             while box["decision"] is None and time.monotonic() < deadline:
+                if gone is not None and time.monotonic() >= next_check:
+                    next_check = time.monotonic() + 0.5
+                    if gone():
+                        left = True
+                        break
                 try:
                     got = json.loads(decision_path().read_text())
                     if got.get("code") == code and got.get("decision") in ("allow", "deny"):
@@ -324,6 +334,9 @@ class Pairing:
                     p.unlink()
                 except OSError:
                     pass
+        if left:
+            _log(f"pair {code} cancelled (client left)")
+            return 499, {"error": "client left"}
         if box["decision"] == "allow":
             token, cid = add_client(client, device)
             _log(f"pair {code} allowed")
@@ -575,8 +588,21 @@ class Handler(BaseHTTPRequestHandler):
             route(body, client)
 
     def _pair(self, body, client):
-        code, obj = self.server.pairing.request(_clean(body.get("client")) or "Teyla for Mac", _clean(body.get("device")))
-        self._send(code, obj)
+        code, obj = self.server.pairing.request(_clean(body.get("client")) or "Teyla for Mac", _clean(body.get("device")),
+                                                gone=self._client_left)
+        try:
+            self._send(code, obj)
+        except OSError:
+            pass            # the client is gone; there is no one to answer
+
+    def _client_left(self) -> bool:
+        """True when the client closed its end of the connection (a read would return EOF)."""
+        try:
+            if not select.select([self.connection], [], [], 0)[0]:
+                return False
+            return self.connection.recv(1, socket.MSG_PEEK) == b""
+        except (OSError, ValueError):
+            return True
 
     def _run(self, body, client):
         argv = body.get("argv")

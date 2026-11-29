@@ -8,8 +8,8 @@ struct BridgeCard: View {
     @State private var copied = false
     var override: BridgeConnection?
 
-    private static let fallback = "teyla bridge pending"
-    private static let approve = "teyla bridge approve <code>"
+    private static let fallback = BridgeConnection.shellPending
+    private static let approve = BridgeConnection.shellApprove
 
     var body: some View {
         let bridge = override ?? model.bridge
@@ -47,11 +47,6 @@ struct BridgeCard: View {
             case .timedOut:
                 warning("No answer within 2 minutes. The dialog may be behind other windows.")
                 connectButton(bridge, title: "Try again")
-                Text("Or approve it in Terminal:")
-                    .font(Typo.caption)
-                    .foregroundStyle(Palette.textSecondary)
-                commandRow(Self.fallback)
-                commandRow(Self.approve)
             case .failed(let text):
                 warning(text)
                 connectButton(bridge, title: "Try again")
@@ -80,6 +75,12 @@ struct BridgeCard: View {
             }
             Button("Cancel") { bridge.cancelPairing() }
                 .controlSize(.large)
+            Text("No dialog? In Terminal run `\(Self.fallback)`, then `\(Self.approve)`.")
+                .font(Typo.caption)
+                .foregroundStyle(Palette.textSecondary)
+                .multilineTextAlignment(.center)
+                .fixedSize(horizontal: false, vertical: true)
+            commandRow(Self.fallback)
         }
     }
 

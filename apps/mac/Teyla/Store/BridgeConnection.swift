@@ -104,6 +104,10 @@ final class BridgeConnection {
         }
     }
 
+    /// The shell route while the dialog waits: list the request, then approve it by its code.
+    static let shellPending = "teyla bridge pending"
+    static let shellApprove = "teyla bridge approve <code>"
+
     /// Whole seconds left in the dialog's wait, never below 0.
     static func secondsLeft(since start: Date, now: Date) -> Int {
         max(0, pairWaitSeconds - Int(now.timeIntervalSince(start)))
