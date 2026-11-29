@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- **The shared server's proxy log obeys the site logs' limits.** `templates/platform/Caddyfile` writes Caddy's own messages and handler errors to rolled files under `/data/logs/caddy/` (deleted within 90 days) with no client address, headers, full request address or error message text; before, they went to the container log, which has no expiry. New `expire-logs.sh` (daily cron) deletes a log file that nothing writes to once its first line is 89 days old. `setup-server.sh` installs it and caps the container log. A running box needs the change applied by hand (README, Logs).
+
 ## 0.63.0 — 2026-11-29
 
 - **The Mac TestFlight build is the full app through `teyla bridge`.** `TeylaStore` (build 6, named Teyla) now compiles every admin section and talks to the `teyla bridge` launchd agent on `127.0.0.1:47321` instead of spawning the CLI: `TeylaCLI` runs over a `CommandTransport` (`ProcessTransport` in the full app, `BridgeTransport` with a keychain bearer token, base64 stdin/stdout and one retry on the same `request_id` in the store build). First run: Connect, then Allow in the dialog; without the agent the app shows `teyla bridge install` and keeps the relay-folder mode. 401 clears the token. Entitlement `network.client`; `[[release.store_target]]` is no longer frozen.

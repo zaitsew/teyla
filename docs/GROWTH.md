@@ -484,12 +484,13 @@ Check your privacy policy first: counting visits is a new use of the log.
 A visit is one client (address and user agent) on one local day that loaded a page of `host` with `param=TAG` (GET,
 200 or 304). Link previews, crawlers and scripts are skipped and counted apart. Your own test taps count, and a browser
 that serves the page from its own cache is not seen. The log lines are counted in memory; only daily counts are saved.
-The first pull counts 28 days back (`--since` moves the start earlier). Without `log`, Teyla reads `docker logs`, which
-Docker drops when the container is recreated: pull at least weekly during a campaign. With `log`, it reads that file and
-its rolled copies (`NAME-*.log` and `NAME-*.log.gz` beside it), so the log lasts as long as your server keeps it. Either
-way a counted day is never lowered by a shorter log, and a window the log does not cover is printed as a lower bound. So is a day the log lost part of when both pulls saw visits on it: no
-addresses are kept, so the two sets cannot be joined. A log read that fails counts nothing. `--dry` prints the remote
-command and sends nothing.
+The first pull counts 28 days back (`--since` moves the start earlier). Without `log`, Teyla reads `docker logs`, so the
+site must write its access log to `stdout` (the `templates/platform` proxy does not by default), and Docker drops it when
+the container is recreated: pull at least weekly during a campaign. With `log`, it reads that file and its rolled copies
+(`NAME-*.log` and `NAME-*.log.gz` beside it), so the log lasts as long as your server keeps it. Either way a counted day
+is never lowered by a shorter log, and a window the log does not cover is printed as a lower bound. So is a day the log
+lost part of when both pulls saw visits on it: no addresses are kept, so the two sets cannot be joined. A log read
+that fails counts nothing. `--dry` prints the remote command and sends nothing.
 
 ### Installs and store numbers
 

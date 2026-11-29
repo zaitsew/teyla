@@ -17,6 +17,96 @@
 	email {$ACME_EMAIL}
 	# Uncomment while testing so a mistake does not burn the real rate limit:
 	# acme_ca https://acme-staging-v02.api.letsencrypt.org/directory
+
+	# The proxy's own log, under the same rules as a site's request log. The container
+	# log has no expiry, so everything Caddy says after start goes to two files here.
+	#
+	# Expiry: a new file every midnight (UTC), a closed one is deleted after 88 days.
+	# Caddy does that only while it writes, so expire-logs.sh (daily cron) covers a
+	# file nobody writes to.
+	#
+	# No client address, no full request address, no keys: addresses and headers are
+	# dropped, of a request address only the first path segment and `ref=` stay, and of
+	# an error text only its first words and its closing reason. Keep both lists equal.
+	log default {
+		output file /data/logs/caddy/runtime.log {
+			roll_size 100MiB
+			roll_at 00:00
+			roll_keep 200
+			roll_keep_for 2112h
+		}
+		# Handler errors go to the log below.
+		exclude http.log.error
+		format filter {
+			wrap json
+			fields {
+				request>remote_ip delete
+				request>remote_port delete
+				request>client_ip delete
+				request>headers delete
+				resp_headers delete
+				remote_ip delete
+				remote_port delete
+				remote_addr delete
+				client_ip delete
+				headers delete
+				user_agent delete
+				errorVerbose delete
+				msg delete
+				request>uri multi_regexp {
+					regexp ^((?:/[A-Za-z0-9._-]*)?)[^?]* ${1}
+					regexp \?(?:(?:[^#]*?&)??(ref=[a-z0-9-]{1,40})(?:[&#]|$))?.*$ ?${1}
+				}
+				uri multi_regexp {
+					regexp ^((?:/[A-Za-z0-9._-]*)?)[^?]* ${1}
+					regexp \?(?:(?:[^#]*?&)??(ref=[a-z0-9-]{1,40})(?:[&#]|$))?.*$ ?${1}
+				}
+				error regexp (?s)^([A-Za-z]+(?:\x20[A-Za-z]+){0,3})?.*?((?::\x20(?:i/o\x20timeout|[A-Za-z\x20,-]+))?)$ ${1}${2}
+			}
+		}
+	}
+
+	# A handler error puts the error text, which can quote an address, in the message
+	# itself, and no field filter reaches the message. This log writes no message:
+	# `status`, `err_trace` and the filtered request say what failed.
+	log errors {
+		output file /data/logs/caddy/error.log {
+			roll_size 100MiB
+			roll_at 00:00
+			roll_keep 200
+			roll_keep_for 2112h
+		}
+		include http.log.error
+		format filter {
+			wrap json {
+				message_key ""
+			}
+			fields {
+				request>remote_ip delete
+				request>remote_port delete
+				request>client_ip delete
+				request>headers delete
+				resp_headers delete
+				remote_ip delete
+				remote_port delete
+				remote_addr delete
+				client_ip delete
+				headers delete
+				user_agent delete
+				errorVerbose delete
+				msg delete
+				request>uri multi_regexp {
+					regexp ^((?:/[A-Za-z0-9._-]*)?)[^?]* ${1}
+					regexp \?(?:(?:[^#]*?&)??(ref=[a-z0-9-]{1,40})(?:[&#]|$))?.*$ ?${1}
+				}
+				uri multi_regexp {
+					regexp ^((?:/[A-Za-z0-9._-]*)?)[^?]* ${1}
+					regexp \?(?:(?:[^#]*?&)??(ref=[a-z0-9-]{1,40})(?:[&#]|$))?.*$ ?${1}
+				}
+				error regexp (?s)^([A-Za-z]+(?:\x20[A-Za-z]+){0,3})?.*?((?::\x20(?:i/o\x20timeout|[A-Za-z\x20,-]+))?)$ ${1}${2}
+			}
+		}
+	}
 }
 
 (common) {
