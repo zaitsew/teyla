@@ -43,6 +43,9 @@ struct MainView: View {
             Preview.runOnce(model: model, openSettings: { openSettings() })
         }
         .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
+            #if STORE
+            model.probeBridgeIfNeeded()
+            #endif
             model.refresh()
         }
     }
@@ -50,7 +53,7 @@ struct MainView: View {
     @ViewBuilder private var content: some View {
         #if STORE
         // Until a Mac is paired (or the sample chosen) there is nothing to read: the setup screen comes first.
-        if model.store.mode == .setup {
+        if model.store.mode == .setup && !model.bridge.isConnected {
             StoreSetupView()
         } else {
             window
@@ -107,7 +110,7 @@ private struct DetailView: View {
         #if STORE
             // Under the toolbar, above the page: the sample is never taken for the owner's own data.
             .safeAreaInset(edge: .top, spacing: 0) {
-                if model.store.isSample { SampleBanner() }
+                if model.store.isSample { SampleBanner() } else if !model.bridge.isConnected && model.bridge.state != .checking { BridgeBanner() }
             }
         #endif
     }

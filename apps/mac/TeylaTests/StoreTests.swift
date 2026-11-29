@@ -388,6 +388,19 @@ final class StoreSessionTests: XCTestCase {
         return (StoreSession(backend: StoreBackend(), defaults: defaults, keyStore: keys, bookmark: bookmark), defaults)
     }
 
+    func testConnectingTheBridgeLeavesTheSample() {
+        let (session, defaults) = session()
+        session.useSample()
+        XCTAssertEqual(session.mode, .sample)
+        session.bridgeConnected()
+        XCTAssertNotEqual(session.mode, .sample, "real commands run now: no Sample banner")
+        XCTAssertFalse(defaults.bool(forKey: StoreSession.sampleKey))
+        // Outside the sample it changes nothing.
+        let (other, _) = self.session()
+        other.bridgeConnected()
+        XCTAssertEqual(other.mode, .setup)
+    }
+
     func testStartsInSetupAndNeedsBothFolderAndKey() throws {
         let (session, _) = session()
         XCTAssertEqual(session.mode, .setup)

@@ -59,9 +59,10 @@ targets:
         excludes:
           - "Info.plist"
           - "*.entitlements"
-          # The sandboxed build runs no commands: the CLI client, the binary finder, the session watcher
-          # and the "teyla not found" screen are left out of the binary altogether.
-          - "Core/TeylaCLI.swift"
+          # The sandboxed build cannot spawn a child: it asks the `teyla bridge` agent on 127.0.0.1 to run commands
+          # (Core/BridgeTransport.swift). The process transport, the binary finder, the session watcher and the
+          # "teyla not found" screen are left out of the binary altogether.
+          - "Core/ProcessTransport.swift"
           - "Core/TeylaBinary.swift"
           - "Core/SessionWatcher.swift"
           - "UI/NotFoundView.swift"
@@ -90,13 +91,17 @@ targets:
               - teyla-pair
         NSSpeechRecognitionUsageDescription: "Teyla turns your voice into text on this Mac, so you can dictate answers, corrections and new tasks. No audio leaves your Mac."
         NSMicrophoneUsageDescription: "Teyla listens while you hold the microphone button or the shortcut, and turns your voice into text on this Mac."
+        # The teyla bridge listens on http://127.0.0.1:47321. Loopback needs no exception on current systems; this one
+        # is the narrow, documented switch (loopback and local network only) in case a release applies ATS to it.
+        NSAppTransportSecurity:
+          NSAllowsLocalNetworking: true
     settings:
       base:
         PRODUCT_NAME: Teyla
         PRODUCT_BUNDLE_IDENTIFIER: com.zaitsew.teyla
         # The store archive takes the team from here (not a secret). The full app has none.
         DEVELOPMENT_TEAM: VWH2FKV78Q
-        CURRENT_PROJECT_VERSION: 5
+        CURRENT_PROJECT_VERSION: 6
         GENERATE_INFOPLIST_FILE: NO
         INFOPLIST_FILE: TeylaStore/Info.plist
         ASSETCATALOG_COMPILER_GENERATE_SWIFT_ASSET_SYMBOL_EXTENSIONS: NO
@@ -121,6 +126,7 @@ targets:
       - Teyla/Store/StoreSession.swift
       - Teyla/Store/FolderPanelPlan.swift
       - Teyla/Store/MacKeyStore.swift
+      - Teyla/Store/BridgeConnection.swift
       - ../ios/Teyla/Core/RelayStore.swift
       - ../ios/Teyla/Core/RelayCrypto.swift
       - ../ios/Teyla/Core/Storage.swift

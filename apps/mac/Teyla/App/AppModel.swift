@@ -55,11 +55,22 @@ final class AppModel {
     var openMainWindow: (() -> Void)?
 
     @ObservationIgnored let cli: any TeylaBackend
-    /// What this build offers: the store build hides everything the relay folder cannot carry.
-    let capabilities = Capabilities.current
+    /// What this build offers. The store build offers everything while it is connected to the `teyla bridge` on this Mac,
+    /// and only what the relay folder can carry otherwise.
+    var capabilities: Capabilities {
+        #if STORE
+        return bridge.isConnected ? .full : .store
+        #else
+        return .full
+        #endif
+    }
     #if STORE
-    /// The store build's source: the relay folder, the bundled sample, or nothing yet (the setup screen).
+    /// The store build's fallback source: the relay folder, the bundled sample, or nothing yet (the setup screen).
     let store: StoreSession
+    /// The store build's link to the `teyla bridge` agent: the full app's commands, run on this Mac.
+    let bridge: BridgeConnection
+    @ObservationIgnored private let router: StoreRouter
+    @ObservationIgnored private var bridgeTicks = 0
     #endif
     let newTask: NewTaskModel
     let relay: RelayModel
@@ -89,7 +100,12 @@ final class AppModel {
         #if STORE
         let session = StoreSession()
         store = session
-        let cli: any TeylaBackend = session.backend
+        let link = BridgeConnection()
+        bridge = link
+        // The bridge runs the command with its own environment; this app's has nothing the command needs.
+        let routed = StoreRouter(relay: session.backend, bridged: TeylaCLI(env: [:], home: NSHomeDirectory(), transport: link.transport))
+        router = routed
+        let cli: any TeylaBackend = routed
         #else
         let cli: any TeylaBackend = TeylaCLI()
         #endif
@@ -127,6 +143,11 @@ final class AppModel {
         noteList.changed = { [weak self] in self?.productPage.refreshQuick() }
         #if STORE
         session.changed = { [weak self] in self?.storeSourceChanged() }
+        link.changed = { [weak self] connected in
+            routed.select(bridge: connected)
+            if connected { self?.store.bridgeConnected() }
+            self?.storeSourceChanged()
+        }
         // A key that arrived by link with no folder chosen yet: the folder panel opens at once, after the link is handled.
         session.requestFolder = { [weak session] in
             Task { @MainActor in
@@ -224,6 +245,8 @@ final class AppModel {
         #if STORE
         // The relay folder changes when the Mac writes the snapshot or an answer's result.
         store.watch { Task { @MainActor in AppModel.shared.refresh() } }
+        // No file watcher in the sandbox: while connected to the bridge the timer below reads again every 30 s.
+        Task { await bridge.probe() }
         #else
         let watcher = SessionWatcher { [weak self] in
             Task { @MainActor in self?.refresh() }
@@ -240,6 +263,9 @@ final class AppModel {
         timerTask = Task { [weak self] in
             while !Task.isCancelled {
                 try? await Task.sleep(for: Self.pollInterval)
+                #if STORE
+                if await self?.skipStoreTick() == true { continue }
+                #endif
                 self?.refresh()
                 // The Tools report is heavier than the snapshot: it is read again only when it is 10 minutes old.
                 if self?.capabilities.tools == true { self?.tools.refresh(force: false) }
@@ -270,10 +296,32 @@ final class AppModel {
         #endif
     }()
 
+    #if STORE
+    /// The store build's timer tick. Not connected to the bridge: look for it again, so it connects once the owner ran
+    /// `teyla bridge install`. Connected: read every third tick (30 s), and only while a window is on screen.
+    private func skipStoreTick() async -> Bool {
+        guard bridge.isConnected else {
+            if bridge.state != .pairing { await bridge.probe() }
+            return false
+        }
+        bridgeTicks += 1
+        guard bridgeTicks % 3 == 0 else { return true }
+        return !NSApp.windows.contains { $0.isVisible && !$0.isMiniaturized && $0.canBecomeMain }
+    }
+    #endif
+
+    #if STORE
+    /// The window got focus: look for the bridge again when it is not connected, so it reconnects once the agent runs.
+    func probeBridgeIfNeeded() {
+        guard !bridge.isConnected, bridge.state != .pairing else { return }
+        Task { await bridge.probe() }
+    }
+    #endif
+
     func refresh() {
         #if STORE
-        // Nothing to read until a Mac is paired or the sample is chosen.
-        guard store.mode != .setup else { return }
+        // Nothing to read until the bridge is connected, a Mac is paired, or the sample is chosen.
+        guard store.mode != .setup || bridge.isConnected else { return }
         #endif
         if capabilities.notes { noteList.refresh() }
         if case .product = route { productPage.refreshQuick() }
@@ -325,9 +373,17 @@ final class AppModel {
         cards = [:]
         notes = [:]
         askTracker = AskTracker()
-        route = .home
+        route = AppRoute.initial(capabilities: capabilities)
         productPage.reset()
         refresh()
+        // The admin pages are read only once the bridge is there.
+        if capabilities.tools { tools.refresh(force: false) }
+        if capabilities.console { console.refresh(force: false) }
+        if capabilities.console, route == .today {
+            todayPage.opened()
+            growth.opened()
+        }
+        if capabilities.notes { applyQuickNoteShortcut() } else { GlobalHotKey.quickNote.unregister(); quickNoteActive = nil }
     }
     #else
     /// "Check again": asks a login shell afresh, then reads state if the command is there.
@@ -735,7 +791,7 @@ final class AppModel {
     /// in the Keychain, so it shows one when it is connected to a Mac (a key and a folder).
     var canConnectPhone: Bool {
         #if STORE
-        return store.mode == .connected
+        return bridge.isConnected || store.mode == .connected
         #else
         return capabilities.pairPhone
         #endif

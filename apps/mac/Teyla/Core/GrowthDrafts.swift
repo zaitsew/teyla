@@ -205,10 +205,15 @@ enum GrowthDrafts {
         let files = try manager.contentsOfDirectory(at: directory, includingPropertiesForKeys: nil)
             .filter { $0.pathExtension == "json" }
             .sorted { $0.lastPathComponent < $1.lastPathComponent }
+        return parse(files: files.map { ($0.lastPathComponent, try? Data(contentsOf: $0)) })
+    }
+
+    /// The same read from file contents already in hand (the bridge sends them). A nil `data` is a file that could not be read.
+    static func parse(files: [(name: String, data: Data?)]) -> Read {
         var drafts: [GrowthDraft] = []
         var skipped = 0
         for file in files {
-            guard let data = try? Data(contentsOf: file) else {
+            guard let data = file.data else {
                 skipped += 1
                 continue
             }

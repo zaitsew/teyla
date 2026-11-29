@@ -3,6 +3,7 @@
 The text to paste into App Store Connect for `com.zaitsew.teyla` (iPhone). It follows POLICY section 15:
 no model provider in the listing, a reviewer who reaches every feature without an account, China
 mainland off. The Mac store build shares the record; its text is in `apps/store/listing/macos/`.
+Since build 6 the Mac build needs the bridge agent on the Mac for the admin sections (Growth, Money, Operations, Notes and the rest); without it the build is the relay-folder client (`apps/mac/README.md`). It adds the `network.client` entitlement for loopback only.
 
 The App Store Connect record exists since 2026-10-26: app id **6827052748**, one record for iOS and macOS
 (both builds share `com.zaitsew.teyla`), name "Teyla — AI studio inbox", SKU `teyla`, Full Access. The
