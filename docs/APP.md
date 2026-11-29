@@ -86,6 +86,8 @@ ranked by what each unblocks, when it did not); questions older than 7 days fold
 suggests closing N" (opens to the list) with "Accept these N" and an Undo afterwards, one line "Agents can settle
 N" (opens to cards; nothing runs until you click "Use default"), "Only you" (`tasks[]`), the notes, and "Done since yesterday", folded.
 
+A card of kind `blocked` is the desktop session's own status summary, not a question it asked: it is labelled "Session status · not asked in the chat" and leads with "Open session"; the written reply is "Reply…", never the prominent button.
+
 **All products.** One row per registered product: health, reasons, platforms and PRs, spend. The star is the same
 star as on the product page.
 

@@ -94,6 +94,15 @@ final class ModelDecodingTests: XCTestCase {
         XCTAssertFalse(AnswerResult(ok: true, via: "opened", closed: false).closed)
     }
 
+    func testStatusSummaryKind() throws {
+        func ask(_ kind: String) throws -> Ask {
+            try JSONDecoder().decode(Ask.self, from: Data(
+                #"{"id": "33110a0f", "kind": "\#(kind)", "product": "teyla", "question": "Next?"}"#.utf8))
+        }
+        XCTAssertTrue(try ask("blocked").isStatusSummary)
+        XCTAssertFalse(try ask("question").isStatusSummary)
+    }
+
     func testFormatting() {
         XCTAssertEqual(Format.product("cellar"), "Cellar")
         XCTAssertEqual(Format.product("wine-cellar"), "Wine Cellar")
