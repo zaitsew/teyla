@@ -43,6 +43,9 @@ struct MainView: View {
             Preview.runOnce(model: model, openSettings: { openSettings() })
         }
         .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
+            #if STORE
+            model.probeBridgeIfNeeded()
+            #endif
             model.refresh()
         }
     }

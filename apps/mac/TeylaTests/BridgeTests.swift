@@ -218,7 +218,7 @@ final class BridgeTransportTests: XCTestCase {
 
     func testAPathOutsideTheReadListIsNeverSent() async {
         StubBridge.reset { _, _ in (200, [:]) }
-        for path in ["console-cache.json", "../secrets", "/etc/passwd", "growth/items/a/b.json", "growth/items/x.sh"] {
+        for path in ["console-cache.json.bak", "../secrets", "/etc/passwd", "growth/items/a/b.json", "growth/items/x.sh"] {
             do {
                 _ = try await transport().readFile(path)
                 XCTFail("\(path) must not be read")
@@ -229,6 +229,7 @@ final class BridgeTransportTests: XCTestCase {
         XCTAssertTrue(StubBridge.requests.isEmpty)
         XCTAssertTrue(BridgeTransport.isReadable("growth/items/abc123.json"))
         XCTAssertTrue(BridgeTransport.isReadable("gtm/goals.toml"))
+        XCTAssertTrue(BridgeTransport.isReadable("console-cache.json"), "the console paints from the cache first")
     }
 
     func testListReturnsNames() async throws {
@@ -373,6 +374,68 @@ final class BridgeConnectionTests: XCTestCase {
         XCTAssertNil(keys.load(), "the token is gone from the keychain")
         XCTAssertFalse(bridge.hasToken)
         XCTAssertEqual(told, [true, false])
+    }
+}
+
+@MainActor
+final class BridgeFailureTests: XCTestCase {
+    private func connected(token: String = "tok") async -> (BridgeConnection, [Bool]) {
+        StubBridge.reset { _, _ in (200, ["bridge": "teyla", "protocol": 1, "version": "1"]) }
+        let bridge = BridgeConnection(keys: MemoryToken(token), session: StubBridge.session(), deviceName: "Test Mac")
+        await bridge.probe()
+        return (bridge, [])
+    }
+
+    func testAStoppedAgentTakesTheAppOutOfConnectedAndKeepsTheToken() async throws {
+        let (bridge, _) = await connected()
+        var told: [Bool] = []
+        bridge.changed = { told.append($0) }
+        XCTAssertTrue(bridge.isConnected)
+        StubBridge.reset { _, _ in throw URLError(.cannotConnectToHost) }
+        do {
+            _ = try await bridge.transport.run(["state", "--json"], timeout: 5, stdin: nil)
+            XCTFail("expected unreachable")
+        } catch {
+            XCTAssertEqual(error as? BridgeError, .unreachable)
+        }
+        try await Task.sleep(for: .milliseconds(300))
+        XCTAssertEqual(bridge.state, .down, "the install card shows, not a Connected window with failing commands")
+        XCTAssertTrue(bridge.hasToken, "only a 401 clears the token")
+        XCTAssertEqual(told, [false])
+    }
+
+    func testItReconnectsByItselfWhenThePingAnswersAgain() async throws {
+        let (bridge, _) = await connected()
+        var told: [Bool] = []
+        bridge.changed = { told.append($0) }
+        StubBridge.reset { _, _ in throw URLError(.cannotConnectToHost) }
+        await bridge.transportFailed()
+        XCTAssertEqual(bridge.state, .down)
+        StubBridge.reset { _, _ in (200, ["bridge": "teyla", "protocol": 1, "version": "2"]) }
+        await bridge.probe()
+        XCTAssertEqual(bridge.state, .connected)
+        XCTAssertEqual(told, [false, true])
+    }
+
+    func testACommandTimeoutIsNotAConnectionFailure() async throws {
+        let (bridge, _) = await connected()
+        StubBridge.reset { _, _ in throw URLError(.timedOut) }
+        do {
+            _ = try await bridge.transport.run(["console", "--json"], timeout: 5, stdin: nil)
+            XCTFail("expected a timeout")
+        } catch {
+            XCTAssertEqual(error as? TeylaError, .timedOut)
+        }
+        try await Task.sleep(for: .milliseconds(200))
+        XCTAssertEqual(bridge.state, .connected)
+    }
+
+    func testAFailedCallWithAnAnsweringPingStaysConnected() async {
+        let (bridge, _) = await connected()
+        // The call failed but the agent answers the ping: a blip, not a stopped agent.
+        StubBridge.reset { _, _ in (200, ["bridge": "teyla", "protocol": 1, "version": "1"]) }
+        await bridge.transportFailed()
+        XCTAssertEqual(bridge.state, .connected)
     }
 }
 

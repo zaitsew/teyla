@@ -145,6 +145,7 @@ final class AppModel {
         session.changed = { [weak self] in self?.storeSourceChanged() }
         link.changed = { [weak self] connected in
             routed.select(bridge: connected)
+            if connected { self?.store.bridgeConnected() }
             self?.storeSourceChanged()
         }
         // A key that arrived by link with no folder chosen yet: the folder panel opens at once, after the link is handled.
@@ -306,6 +307,14 @@ final class AppModel {
         bridgeTicks += 1
         guard bridgeTicks % 3 == 0 else { return true }
         return !NSApp.windows.contains { $0.isVisible && !$0.isMiniaturized && $0.canBecomeMain }
+    }
+    #endif
+
+    #if STORE
+    /// The window got focus: look for the bridge again when it is not connected, so it reconnects once the agent runs.
+    func probeBridgeIfNeeded() {
+        guard !bridge.isConnected, bridge.state != .pairing else { return }
+        Task { await bridge.probe() }
     }
     #endif
 

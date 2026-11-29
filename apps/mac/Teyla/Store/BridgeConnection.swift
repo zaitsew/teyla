@@ -29,6 +29,7 @@ final class BridgeConnection {
     private(set) var state: State = .checking
     /// The `teyla` version the bridge reported.
     private(set) var version: String?
+    @ObservationIgnored private var verifying = false
     /// Why the last step failed.
     var notice: String?
 
@@ -51,7 +52,8 @@ final class BridgeConnection {
         if let data = keys.load(), let text = String(data: data, encoding: .utf8), !text.isEmpty { token.set(text) }
         let box = token
         transport = BridgeTransport(base: base, session: session, token: { box.value },
-                                    onUnauthorized: { [weak self] in Task { @MainActor in self?.tokenRejected() } })
+                                    onUnauthorized: { [weak self] in Task { @MainActor in self?.tokenRejected() } },
+                                    onUnreachable: { [weak self] in Task { @MainActor in await self?.transportFailed() } })
     }
 
     var isConnected: Bool { state == .connected }
@@ -86,6 +88,16 @@ final class BridgeConnection {
             notice = error.localizedDescription
             move(to: .needsPairing)
         }
+    }
+
+    /// A call could not reach the bridge (refused, or a connection that stayed dropped). Ask once more with a ping: when
+    /// nothing answers, the agent is gone, so the window falls back to the setup card or the relay folder and shows
+    /// the install command. The token is kept (only a 401 clears it); `probe` reconnects when the agent is back.
+    func transportFailed() async {
+        guard state == .connected, !verifying else { return }
+        verifying = true
+        defer { verifying = false }
+        if await transport.ping() == nil { move(to: .down) }
     }
 
     /// The bridge answered 401: the token is revoked or unknown. Forget it and ask to connect again.

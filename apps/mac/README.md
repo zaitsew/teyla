@@ -51,7 +51,7 @@ teyla bridge install      # once: writes and loads the launchd agent com.zaitsew
 4. `teyla bridge revoke` (or a 401) makes the app forget the token and show Connect again. A call the agent refuses
    shows the agent's own message. `Core/TeylaCLI.swift` runs over a `CommandTransport`: `ProcessTransport` in the full
    app, `BridgeTransport` here (`Core/BridgeTransport.swift`). The agent's allow-list of commands and readable files is
-   the list this app uses (`teyla bridge` docs); the console cache `console-cache.json` is not on it, so the first paint waits for the command.
+   the list this app uses (`teyla bridge` docs); `console-cache.json` is on the read list, so the console paints from the cache first. If the agent stops, the app leaves Connected, shows the install command (or the relay folder) and reconnects by itself when the agent answers a ping again.
 
 Without the agent the app still works as a relay-folder client (below), with a banner that offers the bridge.
 

@@ -42,12 +42,14 @@ final class BridgeTransport: CommandTransport, Sendable {
     private let session: URLSession
     private let token: @Sendable () -> String?
     private let onUnauthorized: @Sendable () -> Void
+    private let onUnreachable: @Sendable () -> Void
     private let newRequestID: @Sendable () -> String
 
     init(base: URL = URL(string: "http://127.0.0.1:\(BridgeTransport.defaultPort)")!,
          session: URLSession? = nil,
          token: @escaping @Sendable () -> String?,
          onUnauthorized: @escaping @Sendable () -> Void = {},
+         onUnreachable: @escaping @Sendable () -> Void = {},
          newRequestID: @escaping @Sendable () -> String = { UUID().uuidString.lowercased() }) {
         self.base = base
         if let session {
@@ -62,6 +64,7 @@ final class BridgeTransport: CommandTransport, Sendable {
         }
         self.token = token
         self.onUnauthorized = onUnauthorized
+        self.onUnreachable = onUnreachable
         self.newRequestID = newRequestID
     }
 
@@ -73,7 +76,7 @@ final class BridgeTransport: CommandTransport, Sendable {
 
     static func isReadable(_ relative: String) -> Bool {
         if relative.hasPrefix("/") || relative.contains("..") { return false }
-        if ["config.toml", "growth/ledger.jsonl", "growth/targets.toml", "gtm/goals.toml"].contains(relative) { return true }
+        if ["config.toml", "console-cache.json", "growth/ledger.jsonl", "growth/targets.toml", "gtm/goals.toml"].contains(relative) { return true }
         let parts = relative.split(separator: "/", omittingEmptySubsequences: false)
         guard parts.count == 3, parts[0] == "growth", parts[1] == "items", !parts[2].isEmpty else { return false }
         return [".json", ".toml", ".md"].contains { parts[2].hasSuffix($0) }
@@ -184,8 +187,12 @@ final class BridgeTransport: CommandTransport, Sendable {
                 switch error.code {
                 case .timedOut, .networkConnectionLost:
                     if attempts > 0 { attempts -= 1; continue }
-                    throw error.code == .timedOut ? TeylaError.timedOut : BridgeError.unreachable
+                    // A read timeout is the command running long. A dropped connection that stays dropped is the agent gone.
+                    if error.code == .timedOut { throw TeylaError.timedOut }
+                    onUnreachable()
+                    throw BridgeError.unreachable
                 case .cannotConnectToHost, .cannotFindHost, .notConnectedToInternet, .secureConnectionFailed:
+                    onUnreachable()
                     throw BridgeError.unreachable
                 case .cancelled:
                     throw CancellationError()

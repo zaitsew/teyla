@@ -228,6 +228,11 @@ final class StoreSession {
         apply()
     }
 
+    /// The teyla bridge connected: its commands are real, so the sample (made-up data, simulated sends) ends.
+    func bridgeConnected() {
+        if mode == .sample { leaveSample() }
+    }
+
     /// Forgets the Mac: the key and the folder. The setup screen comes back.
     func forgetMac() {
         keyStore.delete()
