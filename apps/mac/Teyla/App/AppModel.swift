@@ -436,6 +436,8 @@ final class AppModel {
     /// The sidebar and every link to a product go through here, so a product page always reads its data.
     func go(_ next: AppRoute) {
         route = next
+        // A section that needs the bridge, before it is connected: the Connect page shows, nothing is read.
+        if !capabilities.console, next.needsBridge || next == .connect { return }
         if case .product(let id) = next { productPage.open(id) }
         if next == .portfolio, capabilities.startupSheet { startup.loadFocus() }
         if next == .operations { tools.opened() }

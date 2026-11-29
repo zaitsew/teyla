@@ -10,6 +10,10 @@ enum BridgeError: LocalizedError, Equatable {
     case refused(status: Int, message: String)
     /// The pairing request was denied, or nobody answered the dialog.
     case pairing(String)
+    /// The owner clicked Deny in the dialog (403).
+    case pairingDenied
+    /// Nobody answered the dialog within the bridge's 120 s (408).
+    case pairingTimedOut
     case badAnswer
 
     var errorDescription: String? {
@@ -22,6 +26,10 @@ enum BridgeError: LocalizedError, Equatable {
             return message.isEmpty ? "The teyla bridge refused the request (\(status))." : message
         case .pairing(let why):
             return why
+        case .pairingDenied:
+            return "The pairing was denied on this Mac."
+        case .pairingTimedOut:
+            return "Nobody clicked Allow in time. Try again."
         case .badAnswer:
             return "The teyla bridge sent an answer the app could not read."
         }
@@ -109,8 +117,8 @@ final class BridgeTransport: CommandTransport, Sendable {
         case 200:
             guard let token = object?["token"] as? String, !token.isEmpty else { throw BridgeError.badAnswer }
             return token
-        case 403: throw BridgeError.pairing("The pairing was denied on this Mac.")
-        case 408: throw BridgeError.pairing("Nobody clicked Allow in time. Try again.")
+        case 403: throw BridgeError.pairingDenied
+        case 408: throw BridgeError.pairingTimedOut
         case 429: throw BridgeError.pairing("Another pairing request is waiting. Answer its dialog, or run teyla bridge deny.")
         default: throw BridgeError.refused(status: status, message: Self.message(object))
         }

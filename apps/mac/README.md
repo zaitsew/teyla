@@ -30,7 +30,7 @@ a first launch copies the settings kept under the old id `com.zaitsew.teyla` (se
 | Target | Bundle id | For |
 |---|---|---|
 | `Teyla` | `com.zaitsew.teyla.local` | The full app `install.sh` installs: runs the `teyla` command, not sandboxed. |
-| `TeylaStore` | `com.zaitsew.teyla` | The Mac App Store and TestFlight build, named Teyla: App Sandboxed. Connected to the `teyla bridge` agent it is the full app (every section); without the bridge it reads the signed relay folder like the iPhone app. Build 6. |
+| `TeylaStore` | `com.zaitsew.teyla` | The Mac App Store and TestFlight build, named Teyla: App Sandboxed. Connected to the `teyla bridge` agent it is the full app (every section); without the bridge it reads the signed relay folder like the iPhone app, lists every section with a lock, and opens a Connect page on a locked one. Build 7. |
 
 ### How the TestFlight build connects (the full app, through `teyla bridge`)
 

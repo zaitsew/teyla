@@ -484,3 +484,109 @@ final class StoreRouterTests: XCTestCase {
         XCTAssertTrue(Capabilities.full.console)
     }
 }
+
+/// The Connect page's state machine: not installed, idle, waiting, then connected, denied, timed out or failed.
+@MainActor
+final class BridgeConnectStageTests: XCTestCase {
+    private func connection() -> BridgeConnection {
+        BridgeConnection(keys: MemoryToken(nil), session: StubBridge.session(), deviceName: "Test Mac")
+    }
+
+    private func pingOrPair(_ pair: @escaping (URLRequest, Data?) throws -> (Int, [String: Any])) -> (URLRequest, Data?) throws -> (Int, [String: Any]) {
+        { request, body in
+            request.url?.path == "/v1/ping" ? (200, ["bridge": "teyla", "protocol": 1, "version": "1"]) : try pair(request, body)
+        }
+    }
+
+    func testNotInstalledThenIdleAfterTheBridgeAppears() async {
+        StubBridge.reset { _, _ in throw URLError(.cannotConnectToHost) }
+        let bridge = connection()
+        XCTAssertEqual(bridge.stage, .checking)
+        await bridge.probe()
+        XCTAssertEqual(bridge.stage, .notInstalled)
+        StubBridge.reset(pingOrPair { _, _ in (500, [:]) })
+        await bridge.probe()
+        XCTAssertEqual(bridge.stage, .idle)
+    }
+
+    func testWaitingThenCancelGoesBackToIdle() async throws {
+        StubBridge.reset(pingOrPair { _, _ in Thread.sleep(forTimeInterval: 1.0); return (408, [:]) })
+        let bridge = connection()
+        await bridge.probe()
+        let pending = Task { await bridge.connect() }
+        try await Task.sleep(for: .milliseconds(150))
+        XCTAssertEqual(bridge.stage, .waiting)
+        XCTAssertNotNil(bridge.pairingStarted)
+        bridge.cancelPairing()
+        await pending.value
+        XCTAssertEqual(bridge.stage, .idle)
+        XCTAssertNil(bridge.pairingStarted)
+    }
+
+    func testConnectedAfterAllow() async {
+        StubBridge.reset(pingOrPair { _, _ in (200, ["token": "t", "client_id": "c"]) })
+        let bridge = connection()
+        await bridge.probe()
+        await bridge.connect()
+        XCTAssertEqual(bridge.stage, .connected)
+    }
+
+    func testDenied() async {
+        StubBridge.reset(pingOrPair { _, _ in (403, ["error": "denied"]) })
+        let bridge = connection()
+        await bridge.probe()
+        await bridge.connect()
+        XCTAssertEqual(bridge.stage, .denied)
+    }
+
+    func testTimedOutThenTryAgainClearsTheOutcome() async throws {
+        StubBridge.reset(pingOrPair { _, _ in (408, ["error": "timeout"]) })
+        let bridge = connection()
+        await bridge.probe()
+        await bridge.connect()
+        XCTAssertEqual(bridge.stage, .timedOut)
+        StubBridge.reset(pingOrPair { _, _ in Thread.sleep(forTimeInterval: 1.0); return (403, [:]) })
+        let again = Task { await bridge.connect() }
+        try await Task.sleep(for: .milliseconds(150))
+        XCTAssertEqual(bridge.stage, .waiting)
+        bridge.cancelPairing()
+        await again.value
+    }
+
+    func testAnotherErrorShowsItsText() async {
+        StubBridge.reset(pingOrPair { _, _ in (429, ["error": "x"]) })
+        let bridge = connection()
+        await bridge.probe()
+        await bridge.connect()
+        guard case .failed(let text) = bridge.stage else { return XCTFail("\(bridge.stage)") }
+        XCTAssertTrue(text.contains("Another pairing request"))
+    }
+
+    func testCountdownRunsFrom120AndStopsAtZero() {
+        let start = Date()
+        XCTAssertEqual(BridgeConnection.secondsLeft(since: start, now: start), 120)
+        XCTAssertEqual(BridgeConnection.secondsLeft(since: start, now: start.addingTimeInterval(37.4)), 83)
+        XCTAssertEqual(BridgeConnection.secondsLeft(since: start, now: start.addingTimeInterval(500)), 0)
+    }
+
+    func testTheLockedSectionsAreTodayAndTheFourAdminSections() {
+        XCTAssertEqual(AppRoute.lockedWithoutBridge, [.today, .growth, .money, .operations, .playbook])
+        for route in [AppRoute.home, .decisions, .portfolio, .settings, .connect] { XCTAssertFalse(route.needsBridge) }
+        XCTAssertTrue(AppRoute.money.needsBridge)
+    }
+
+    func testTheBannerShowsOnlyOnTheRelayPages() {
+        XCTAssertTrue(AppRoute.home.showsBridgeBanner)
+        XCTAssertTrue(AppRoute.decisions.showsBridgeBanner)
+        XCTAssertTrue(AppRoute.portfolio.showsBridgeBanner)
+        XCTAssertFalse(AppRoute.connect.showsBridgeBanner)
+        XCTAssertFalse(AppRoute.growth.showsBridgeBanner)
+    }
+
+    func testTheFullBuildIsUnchanged() {
+        // The full target has every section and no lock: its first page is still Today.
+        XCTAssertEqual(AppRoute.initial(capabilities: .full), .today)
+        XCTAssertTrue(Capabilities.full.console)
+        XCTAssertEqual(AppRoute.initial(capabilities: .store), .home)
+    }
+}

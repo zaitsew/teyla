@@ -21,7 +21,7 @@ import SwiftUI
 ///                         1100 pt, in the appearance above), save it and quit. For screenshots without a screen to click
 ///     TEYLA_PREVIEW_SNAPSHOT_VIEW  home (default) | today | decisions | portfolio | product:<id> | yc:<id> | growth | money | operations | playbook | config | settings | window (the window
 ///                         as it stands, with its toolbar; the size comes from TEYLA_PREVIEW_SIZE) | connect-phone (the "Connect iPhone"
-///                         sheet) | setup (the store build's first screen; Home elsewhere)
+///                         sheet) | setup (the store build's first screen; Home elsewhere) | connect, connect-waiting, connect-timeout, connect-down, connect-denied (the store build's Connect page)
 @MainActor
 enum Preview {
     private static var ran = false
@@ -170,6 +170,20 @@ enum Preview {
             page = AnyView(YCSheetView().environment(model))
         case let product where product.hasPrefix("product:"):
             page = flat(ProductPageView(id: String(product.dropFirst("product:".count))), model: model, width: width)
+        case "connect", "connect-waiting", "connect-timeout", "connect-down", "connect-denied":
+            #if STORE
+            let link = BridgeConnection(keys: PreviewKeys(key: nil))
+            switch which {
+            case "connect-waiting": link.showForPreview(.pairing, started: Date().addingTimeInterval(-37))
+            case "connect-timeout": link.showForPreview(.needsPairing, outcome: .timedOut)
+            case "connect-down": link.showForPreview(.down)
+            case "connect-denied": link.showForPreview(.needsPairing, outcome: .denied)
+            default: link.showForPreview(.needsPairing)
+            }
+            page = AnyView(BridgeConnectPage(override: link).frame(width: min(width, 760), height: 640).environment(model))
+            #else
+            page = flat(HomeView(), model: model, width: width)
+            #endif
         case "setup", "setup-hand", "setup-paired":
             #if STORE
             // A session of its own with an empty Keychain, so the screen shows the first run whatever this Mac holds.

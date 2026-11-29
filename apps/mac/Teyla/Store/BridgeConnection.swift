@@ -26,7 +26,37 @@ final class BridgeConnection {
         case connected
     }
 
+    /// What the Connect page shows, from the state and the last pairing outcome.
+    enum Stage: Equatable {
+        case checking
+        /// Nothing answers on the bridge port: the install step comes first.
+        case notInstalled
+        /// The bridge runs and waits for "Connect".
+        case idle
+        /// The dialog on this Mac waits for Allow.
+        case waiting
+        case denied
+        case timedOut
+        /// Any other failure, with the text to show.
+        case failed(String)
+        case connected
+    }
+
+    /// How the last pairing request ended, when it did not connect. Cleared when a new request starts.
+    enum Outcome: Equatable {
+        case denied
+        case timedOut
+        case failed(String)
+    }
+
+    /// How long the bridge's dialog waits for an answer, in seconds.
+    static let pairWaitSeconds = 120
+
     private(set) var state: State = .checking
+    private(set) var outcome: Outcome?
+    /// When the pairing request started, for the countdown.
+    private(set) var pairingStarted: Date?
+    @ObservationIgnored private var pairTask: Task<Void, Never>?
     /// The `teyla` version the bridge reported.
     private(set) var version: String?
     @ObservationIgnored private var verifying = false
@@ -57,6 +87,34 @@ final class BridgeConnection {
     }
 
     var isConnected: Bool { state == .connected }
+
+    var stage: Stage {
+        switch state {
+        case .checking: return .checking
+        case .down: return .notInstalled
+        case .pairing: return .waiting
+        case .connected: return .connected
+        case .needsPairing:
+            switch outcome {
+            case .denied: return .denied
+            case .timedOut: return .timedOut
+            case .failed(let text): return .failed(text)
+            case nil: return .idle
+            }
+        }
+    }
+
+    /// Whole seconds left in the dialog's wait, never below 0.
+    static func secondsLeft(since start: Date, now: Date) -> Int {
+        max(0, pairWaitSeconds - Int(now.timeIntervalSince(start)))
+    }
+
+    /// For the screenshots only: puts the connection in a state without a bridge.
+    func showForPreview(_ state: State, outcome: Outcome? = nil, started: Date? = nil) {
+        self.state = state
+        self.outcome = outcome
+        pairingStarted = started
+    }
     var hasToken: Bool { token.value != nil }
 
     /// Asks the bridge whether it is there. With a token, the app counts as connected: the first call the bridge answers
@@ -75,18 +133,51 @@ final class BridgeConnection {
     func connect() async {
         guard state != .pairing else { return }
         notice = nil
+        outcome = nil
+        pairingStarted = Date()
         move(to: .pairing)
+        let task = Task { await pairOnce() }
+        pairTask = task
+        await task.value
+    }
+
+    /// "Cancel" while the dialog waits: stops asking and goes back to the Connect button.
+    func cancelPairing() {
+        guard state == .pairing else { return }
+        pairTask?.cancel()
+        pairTask = nil
+        pairingStarted = nil
+        move(to: .needsPairing)
+    }
+
+    private func pairOnce() async {
         do {
             let issued = try await transport.pair(device: deviceName)
+            guard !Task.isCancelled else { return }
             try keys.save(Data(issued.utf8))
             token.set(issued)
+            pairingStarted = nil
             move(to: .connected)
-        } catch BridgeError.unreachable {
-            notice = BridgeError.unreachable.localizedDescription
-            move(to: .down)
         } catch {
-            notice = error.localizedDescription
-            move(to: .needsPairing)
+            guard !Task.isCancelled, state == .pairing else { return }
+            pairingStarted = nil
+            switch error {
+            case BridgeError.unreachable:
+                notice = error.localizedDescription
+                move(to: .down)
+            case BridgeError.pairingDenied:
+                outcome = .denied
+                notice = error.localizedDescription
+                move(to: .needsPairing)
+            case BridgeError.pairingTimedOut:
+                outcome = .timedOut
+                notice = error.localizedDescription
+                move(to: .needsPairing)
+            default:
+                outcome = .failed(error.localizedDescription)
+                notice = error.localizedDescription
+                move(to: .needsPairing)
+            }
         }
     }
 
@@ -111,6 +202,7 @@ final class BridgeConnection {
 
     private func move(to next: State) {
         let was = state
+        if next == .down || next == .connected { outcome = nil }
         state = next
         if (was == .connected) != (next == .connected) { changed(next == .connected) }
     }
