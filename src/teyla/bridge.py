@@ -29,6 +29,7 @@ import subprocess
 import sys
 import threading
 import time
+import unicodedata
 import uuid
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from xml.sax.saxutils import escape as _xml
@@ -257,6 +258,13 @@ def _clean(text, n: int = 64) -> str:
     return re.sub(r"[^A-Za-z0-9 ._-]", "", str(text or ""))[:n]
 
 
+def _safe(text, n: int = 80) -> str:
+    """Text from the network, made safe for one log line: no control or line-break characters, at most n long."""
+    out = "".join(" " if ch.isspace() else ch for ch in str(text if text is not None else "")
+                  if ch.isspace() or unicodedata.category(ch)[0] not in "CZ" or ch == " ")
+    return re.sub(r" +", " ", out).strip()[:n]
+
+
 def _log(msg: str) -> None:
     print(f"{time.strftime('%Y-%m-%dT%H:%M:%S')} {msg}", file=sys.stderr, flush=True)
 
@@ -273,11 +281,13 @@ class Pairing:
     def request(self, client: str, device: str) -> tuple[int, dict]:
         with self.lock:
             if self.pending is not None:
+                _log("pair refused: another request is pending")
                 return 429, {"error": "a pairing request is already waiting"}
             code = f"{secrets.randbelow(10 ** 6):06d}"
             cancel = threading.Event()
             box: dict = {"decision": None}
             self.pending = {"code": code, "box": box}
+        _log(f"pair request {code} from {_safe(client)} ({_safe(device)})")
         _ensure_dir()
         try:
             decision_path().unlink()
@@ -302,6 +312,9 @@ class Pairing:
                 except (OSError, ValueError):
                     pass
                 time.sleep(0.1)
+        except BaseException:
+            _log(f"pair {code} cancelled")
+            raise
         finally:
             cancel.set()
             with self.lock:
@@ -313,10 +326,13 @@ class Pairing:
                     pass
         if box["decision"] == "allow":
             token, cid = add_client(client, device)
-            _log(f"paired {cid} ({client}, {device})")
+            _log(f"pair {code} allowed")
+            _log(f"paired {cid} ({_safe(client)}, {_safe(device)})")
             return 200, {"token": token, "client_id": cid}
         if box["decision"] == "deny":
+            _log(f"pair {code} denied")
             return 403, {"error": "denied"}
+        _log(f"pair {code} timed out")
         return 408, {"error": "timeout"}
 
 
@@ -325,9 +341,11 @@ def _dialog(message: str, timeout: int, cancel: threading.Event) -> str | None:
     script = (f'display dialog "{message}" with title "Teyla" buttons {{"Deny", "Allow"}} '
               f'default button "Deny" with icon caution giving up after {timeout}')
     try:
-        p = subprocess.Popen(["osascript", "-e", script], stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True)
-    except OSError:
+        p = subprocess.Popen(["osascript", "-e", script], stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+    except OSError as e:
+        _log(f"dialog failed (exit n/a): {_safe(e, 200)}")
         return None
+    _log("dialog shown")
     end = time.monotonic() + timeout + 5
     while p.poll() is None:
         if cancel.is_set() or time.monotonic() > end:
@@ -336,6 +354,10 @@ def _dialog(message: str, timeout: int, cancel: threading.Event) -> str | None:
             return None
         time.sleep(0.2)
     out = p.stdout.read() if p.stdout else ""
+    if p.returncode:
+        err = p.stderr.read() if getattr(p, "stderr", None) else ""
+        _log(f"dialog failed (exit {p.returncode}): {_safe(err, 200)}")
+        return None
     if "gave up:true" in out:
         return None
     if "button returned:Allow" in out:
@@ -486,37 +508,42 @@ class Handler(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(body)
 
+    def _refuse(self, code: int, obj: dict, reason: str) -> None:
+        """Send a refusal and log it: status, method, path (no query) and reason. Never a token or a body."""
+        _log(f"refused {code} {_safe(self.command, 10)} {_safe(self.path.split('?')[0], 80)}: {reason}")
+        self._send(code, obj)
+
     def _guard(self) -> bool:
         """Origin and Host checks, before anything else. False when the request was refused."""
         if self.headers.get("Origin") is not None:
-            self._send(403, {"error": "origin not allowed"})
+            self._refuse(403, {"error": "origin not allowed"}, "origin not allowed")
             return False
         p = self.server.server_address[1]
         if self.headers.get("Host") not in (f"127.0.0.1:{p}", f"localhost:{p}"):
-            self._send(403, {"error": "host not allowed"})
+            self._refuse(403, {"error": "host not allowed"}, "host not allowed")
             return False
         return True
 
     def _body(self) -> dict | None:
         if not (self.headers.get("Content-Type") or "").lower().startswith("application/json"):
-            self._send(415, {"error": "content type must be application/json"})
+            self._refuse(415, {"error": "content type must be application/json"}, "bad content type")
             return None
         try:
             n = int(self.headers.get("Content-Length") or "")
         except ValueError:
-            self._send(411, {"error": "content-length required"})
+            self._refuse(411, {"error": "content-length required"}, "content-length required")
             return None
         if n < 0 or n > MAX_BODY:
-            self._send(413, {"error": "body too large"})
+            self._refuse(413, {"error": "body too large"}, "body too large")
             self.close_connection = True
             return None
         try:
             got = json.loads(self.rfile.read(n) or b"null")
         except ValueError:
-            self._send(400, {"error": "body is not JSON"})
+            self._refuse(400, {"error": "body is not JSON"}, "body is not JSON")
             return None
         if not isinstance(got, dict):
-            self._send(400, {"error": "body must be a JSON object"})
+            self._refuse(400, {"error": "body must be a JSON object"}, "body is not a JSON object")
             return None
         return got
 
@@ -527,20 +554,21 @@ class Handler(BaseHTTPRequestHandler):
         if self.path == "/v1/ping":
             self._send(200, {"bridge": "teyla", "protocol": PROTOCOL, "version": __version__})
         else:
-            self._send(404, {"error": "not found"})
+            self._refuse(404, {"error": "not found"}, "not found")
 
     def do_POST(self):
         if not self._guard():
             return
         route = {"/v1/pair": self._pair, "/v1/run": self._run, "/v1/read": self._read, "/v1/list": self._list}.get(self.path)
         if route is None:
-            self._send(404, {"error": "not found"})
+            self._refuse(404, {"error": "not found"}, "not found")
             return
         client = None
         if self.path != "/v1/pair":
             client = authorized(self.headers.get("Authorization"))
             if client is None:
-                self._send(401, {"error": "unauthorized"})
+                self._refuse(401, {"error": "unauthorized"},
+                             "missing token" if not self.headers.get("Authorization") else "unknown token")
                 return
         body = self._body()
         if body is not None:
@@ -553,23 +581,25 @@ class Handler(BaseHTTPRequestHandler):
     def _run(self, body, client):
         argv = body.get("argv")
         if (why := check_argv(argv)) is not None:
-            self._send(403, {"error": "not allowed", "argv0": argv[0] if isinstance(argv, list) and argv and isinstance(argv[0], str) else None,
-                             "reason": why})
+            argv0 = argv[0] if isinstance(argv, list) and argv and isinstance(argv[0], str) else None
+            self._refuse(403, {"error": "not allowed", "argv0": argv0, "reason": why},
+                         f"command not allowed (argv0 {_safe(argv0, 40)!r}): "
+                         f"{'flag not allowed' if why.startswith('flag not allowed') else why}")   # why may echo a client flag
             return
         timeout = body.get("timeout", DEFAULT_RUN_TIMEOUT)
         if isinstance(timeout, bool) or not isinstance(timeout, int) or not 1 <= timeout <= 600:
-            self._send(400, {"error": "timeout must be an integer from 1 to 600"})
+            self._refuse(400, {"error": "timeout must be an integer from 1 to 600"}, "timeout must be an integer from 1 to 600")
             return
         stdin = None
         if body.get("stdin_b64") is not None:
             try:
                 stdin = base64.b64decode(body["stdin_b64"], validate=True)
             except (ValueError, TypeError):
-                self._send(400, {"error": "stdin_b64 is not base64"})
+                self._refuse(400, {"error": "stdin_b64 is not base64"}, "stdin_b64 is not base64")
                 return
         rid = body.get("request_id")
         if rid is not None and not (isinstance(rid, str) and 0 < len(rid) <= 100):
-            self._send(400, {"error": "request_id must be a string of at most 100 characters"})
+            self._refuse(400, {"error": "request_id must be a string of at most 100 characters"}, "request_id must be a string of at most 100 characters")
             return
         _log(f"run {client} {argv[0]}")
         self._send(200, self.server.runs.run(client, rid, argv, stdin, timeout))
@@ -577,26 +607,26 @@ class Handler(BaseHTTPRequestHandler):
     def _read(self, body, client):
         target = resolve_readable(body.get("path"))
         if target is None:
-            self._send(403, {"error": "path not allowed"})
+            self._refuse(403, {"error": "path not allowed"}, "path not allowed")
             return
         try:
             st = target.stat()
             if not target.is_file():
-                self._send(403, {"error": "path not allowed"})
+                self._refuse(403, {"error": "path not allowed"}, "path not allowed")
                 return
             if st.st_size > MAX_READ:
-                self._send(413, {"error": "file too large"})
+                self._refuse(413, {"error": "file too large"}, "file too large")
                 return
             data = target.read_bytes()
         except OSError:
-            self._send(404, {"error": "not found"})
+            self._refuse(404, {"error": "not found"}, "not found")
             return
         self._send(200, {"path": body["path"], "content_b64": _b64(data), "mtime": st.st_mtime})
 
     def _list(self, body, client):
         d = body.get("dir")
         if not isinstance(d, str) or d.rstrip("/") != ITEMS_DIR:
-            self._send(403, {"error": "dir not allowed"})
+            self._refuse(403, {"error": "dir not allowed"}, "path not allowed")
             return
         home = ctl.home().resolve()
         base = (ctl.home() / ITEMS_DIR).resolve()
@@ -716,9 +746,30 @@ def _listening(p: int) -> bool:
         return False
 
 
+_PAIR_END = re.compile(r"^(\d{4}-\d\d-\d\dT(\d\d:\d\d):\d\d) pair \d+ (allowed|denied|timed out|cancelled)$")
+
+
+def last_pairing() -> dict | None:
+    """The last pairing outcome in the log (only its tail is read), or None."""
+    try:
+        with open(log_path(), "rb") as f:
+            f.seek(0, 2)
+            f.seek(max(0, f.tell() - 65536))
+            lines = f.read().decode("utf-8", "replace").splitlines()
+    except OSError:
+        return None
+    for line in reversed(lines):
+        if (m := _PAIR_END.match(line.strip())):
+            return {"outcome": m.group(3), "at": m.group(1), "time": m.group(2)}
+    return None
+
+
 def status() -> dict:
     p = port()
-    return {"listening": _listening(p), "port": p, "clients": len(read_clients()), "agent": plist_path().exists()}
+    st = {"listening": _listening(p), "port": p, "clients": len(read_clients()), "agent": plist_path().exists()}
+    if (lp := last_pairing()):
+        st["last_pairing"] = lp
+    return st
 
 
 def pending() -> dict | None:
@@ -746,6 +797,8 @@ def cmd_bridge(args) -> int:
         else:
             print(f"bridge listening {'yes' if st['listening'] else 'no'}, port {st['port']}, paired clients {st['clients']}, "
                   f"agent {'installed' if st['agent'] else 'not installed'}")
+            if "last_pairing" in st:
+                print(f"last pairing: {st['last_pairing']['outcome']} at {st['last_pairing']['time']}")
         return 0
     if act == "pending":
         got = pending()

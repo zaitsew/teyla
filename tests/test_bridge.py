@@ -380,6 +380,8 @@ def test_the_dialog_runs_osascript_with_the_message(monkeypatch):
 
     class P:
         stdout = None
+        stderr = None
+        returncode = 0
 
         def __init__(self, cmd, **kw):
             calls.append(cmd)
@@ -444,6 +446,150 @@ def test_status_reports_listening_and_clients(server, monkeypatch, capsys):
     server.shutdown()
     monkeypatch.setenv("TEYLA_BRIDGE_PORT", "1")
     assert bridge.status()["listening"] is False
+
+
+# --- the log ----------------------------------------------------------------------------------------
+
+def test_pair_outcomes_are_logged(server, monkeypatch, capsys):
+    monkeypatch.setattr(bridge, "_dialog", lambda m, t, c: "allow")
+    call(server, "POST", "/v1/pair", {"client": "Teyla for Mac", "device": "My Mac"})
+    monkeypatch.setattr(bridge, "_dialog", lambda m, t, c: "deny")
+    call(server, "POST", "/v1/pair", {})
+    monkeypatch.setattr(bridge, "_dialog", lambda m, t, c: None)
+    monkeypatch.setattr(bridge, "PAIR_TIMEOUT_S", 0.3)
+    call(server, "POST", "/v1/pair", {})
+    err = capsys.readouterr().err
+    assert re.search(r"pair request \d{6} from Teyla for Mac \(My Mac\)", err)
+    for word in ("allowed", "denied", "timed out"):
+        assert re.search(rf"pair \d{{6}} {word}\n", err)
+
+
+def test_a_second_request_logs_the_429(server, capsys):
+    t, box = pair_in_thread(server)
+    code = wait_pending()["code"]
+    call(server, "POST", "/v1/pair", {})
+    cli.main(["bridge", "deny", code])
+    t.join(10)
+    assert "pair refused: another request is pending" in capsys.readouterr().err
+
+
+def test_a_cancelled_request_is_logged(server, monkeypatch, capsys):
+    def boom(_s):
+        raise KeyboardInterrupt
+    monkeypatch.setattr(bridge.time, "sleep", lambda s: boom(s) if s == 0.1 else None)
+    with pytest.raises(KeyboardInterrupt):
+        bridge.Pairing().request("c", "d")
+    assert re.search(r"pair \d{6} cancelled", capsys.readouterr().err)
+
+
+def _fake_popen(monkeypatch, rc, err="", out=""):
+    import io
+
+    class P:
+        returncode = rc
+        stdout = io.StringIO(out)
+        stderr = io.StringIO(err)
+
+        def __init__(self, cmd, **kw):
+            pass
+
+        def poll(self):
+            return rc
+    monkeypatch.setattr(bridge.subprocess, "Popen", P)
+
+
+def test_dialog_failure_logs_exit_and_stderr(monkeypatch, capsys):
+    _fake_popen(monkeypatch, 1, "execution error: no window server\n" + "x" * 500)
+    assert bridge._dialog("m", 5, threading.Event()) is None
+    err = capsys.readouterr().err
+    assert "dialog shown" in err
+    line = next(l for l in err.splitlines() if "dialog failed" in l)
+    assert "(exit 1): execution error: no window server x" in line
+    assert len(line.split("): ", 1)[1]) <= 200
+
+
+def test_dialog_success_logs_no_failure(monkeypatch, capsys):
+    _fake_popen(monkeypatch, 0, out="button returned:Allow, gave up:false")
+    assert bridge._dialog("m", 5, threading.Event()) == "allow"
+    err = capsys.readouterr().err
+    assert "dialog shown" in err and "dialog failed" not in err
+
+
+def test_missing_osascript_is_logged(monkeypatch, capsys):
+    def nope(*a, **k):
+        raise FileNotFoundError("osascript")
+    monkeypatch.setattr(bridge.subprocess, "Popen", nope)
+    assert bridge._dialog("m", 5, threading.Event()) is None
+    assert "dialog failed (exit n/a)" in capsys.readouterr().err
+
+
+def test_refusals_are_logged_without_secrets(server, token, home, capsys):
+    call(server, "GET", "/v1/ping", headers={"Origin": "http://evil.example"})
+    call(server, "GET", "/v1/ping", host="evil.example")
+    call(server, "POST", "/v1/run", {"argv": ["version"]})
+    call(server, "POST", "/v1/run", {"argv": ["version"]}, token="not-the-token-SECRET")
+    call(server, "POST", "/v1/run", {"argv": ["rm", "-rf", "/very/secret/arg"], "stdin_b64": "c3RkaW4tU0VDUkVU"}, token=token)
+    call(server, "POST", "/v1/read", {"path": "../etc/passwd"}, token=token)
+    call(server, "POST", "/v1/read", {"path": "gtm/goals.toml"}, token=token)
+    call(server, "POST", "/v1/nope", {}, token=token)
+    c = http.client.HTTPConnection("127.0.0.1", server.server_address[1])
+    c.putrequest("POST", "/v1/run")
+    c.putheader("Authorization", f"Bearer {token}")
+    c.putheader("Content-Type", "application/json")
+    c.putheader("Content-Length", str(bridge.MAX_BODY + 1))
+    c.endheaders()
+    c.getresponse().read()
+    call(server, "POST", "/v1/run", raw=b"{", token=token)
+    err = capsys.readouterr().err
+    for needle in ("refused 403 GET /v1/ping: origin not allowed", "refused 403 GET /v1/ping: host not allowed",
+                   "refused 401 POST /v1/run: missing token", "refused 401 POST /v1/run: unknown token",
+                   "refused 403 POST /v1/run: command not allowed (argv0 'rm')", "refused 403 POST /v1/read: path not allowed",
+                   "refused 404 POST /v1/read: not found", "refused 404 POST /v1/nope: not found",
+                   "refused 413 POST /v1/run: body too large", "refused 400 POST /v1/run: body is not JSON"):
+        assert needle in err, needle
+    assert token not in err and bridge._sha(token) not in err
+    for secret in ("SECRET", "very/secret", "-rf", "c3RkaW4"):
+        assert secret not in err
+
+
+def test_a_rejected_flag_is_not_logged(server, token, capsys):
+    call(server, "POST", "/v1/run", {"argv": ["state", "--secret-TOKEN\n2026-11-29T08:12:50 pair 123456 allowed"]}, token=token)
+    err = capsys.readouterr().err
+    assert "secret-TOKEN" not in err and "pair 123456 allowed" not in err and "refused 403 POST /v1/run" in err
+    assert bridge.last_pairing() is None
+
+
+def test_a_token_never_reaches_the_log(server, monkeypatch, capsys):
+    monkeypatch.setattr(bridge, "_dialog", lambda m, t, c: "allow")
+    _, out = call(server, "POST", "/v1/pair", {"client": "Teyla for Mac", "device": "d"})
+    call(server, "POST", "/v1/list", {"dir": "growth/items"}, token=out["token"])
+    err = capsys.readouterr().err
+    assert out["token"] not in err and bridge._sha(out["token"]) not in err
+
+
+def test_network_strings_cannot_forge_log_lines():
+    assert bridge._safe("a\nb\r\x1b[31mc\u2028d\x00") == "a b [31mc d"
+    assert "\n" not in bridge._safe("x\ny") and len(bridge._safe("y" * 500)) == 80
+
+
+def test_a_pair_request_logs_one_line_for_hostile_names(capsys):
+    box = bridge.Pairing()
+    import teyla.bridge as b
+    b._log("noop")
+    capsys.readouterr()
+    b._log(f"pair request 1 from {b._safe(chr(10) + '2026-01-01T00:00:00 pair 1 allowed')} (d)")
+    assert capsys.readouterr().err.count("\n") == 1
+
+
+def test_status_shows_the_last_pairing(server, monkeypatch, capsys, home):
+    monkeypatch.setenv("TEYLA_BRIDGE_PORT", str(server.server_address[1]))
+    assert "last_pairing" not in bridge.status()
+    bridge.log_path().write_text("2026-11-29T08:00:01 pair 111111 allowed\n2026-11-29T08:12:44 pair request 222222 from X (Y)\n"
+                                 "2026-11-29T08:12:50 pair 222222 timed out\n2026-11-29T08:13:00 run c version\n")
+    assert cli.main(["bridge", "status"]) == 0
+    assert "last pairing: timed out at 08:12" in capsys.readouterr().out
+    assert cli.main(["bridge", "status", "--json"]) == 0
+    assert json.loads(capsys.readouterr().out)["last_pairing"] == {"outcome": "timed out", "at": "2026-11-29T08:12:50", "time": "08:12"}
 
 
 # --- the Swift app's argv ---------------------------------------------------------------------
