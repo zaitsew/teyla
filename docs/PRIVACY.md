@@ -121,6 +121,7 @@ X has no row: its API is paid, and the adapter refuses without `x_paid = true` (
 | # | Trigger | Where | What is sent | Default on |
 |---|---|---|---|---|
 | 22 | `teyla web` | `127.0.0.1` only, a random port, until you stop it or 2 hours pass with no request | Nothing leaves the Mac. Your browser on this Mac reads the dashboard; every request needs a per-run token. See [WEB.md](WEB.md). | No |
+| 64 | `teyla bridge install`, then the launchd agent `com.zaitsew.teyla.bridge` (`teyla bridge serve`) | `127.0.0.1:47321` only, never another interface. A web page cannot reach it: a request with an `Origin` header, or a `Host` other than `127.0.0.1` / `localhost` with the port, gets 403. | Nothing leaves the Mac. The sandboxed Teyla for Mac (TestFlight build) sends the `teyla` command it wants run and reads a few files under `~/.teyla`; the bridge runs only the commands the app is known to send. Each client needs a token you grant in a macOS dialog (or `teyla bridge approve CODE`); only its hash is stored, in `~/.teyla/bridge/tokens.json` (mode 0600). What the commands themselves send is in the rows above. | No: nothing listens until you run `teyla bridge install`. |
 
 ## The MCP server
 

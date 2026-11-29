@@ -64,6 +64,7 @@ ALLOWED = {
     "leak_install.py": {36},
     "genai.py": {27, 28},
     "relay.py": {21},
+    "bridge.py": {64},
     "tg.py": {58},
     "github_activity.py": {59},
     "web/server.py": {22},
