@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 0.64.0 — 2026-11-29
+
 - **Bridge pairing: Cancel frees the request, and the shell fallback shows while waiting.** When the app closes its `/v1/pair` connection (Cancel), the bridge notices within 0.5 s, kills the Allow dialog, drops the pending request and logs `pair CODE cancelled (client left)`; a new Connect no longer gets 429. The Connect page shows `teyla bridge pending` / `approve <code>` in the waiting state; the timed-out state no longer does, because the bridge has deleted the request by then.
 - **`teyla bridge` logs why a pairing or a request failed.** `bridge.log` now has `pair request CODE from CLIENT (DEVICE)`, `pair CODE allowed|denied|timed out|cancelled`, `pair refused: another request is pending`, `dialog shown` and `dialog failed (exit N): ...` (osascript stderr), and one `refused STATUS METHOD PATH: reason` line per refusal (origin, host, token, command with argv0 only, path, body). Tokens, hashes, stdin and later argv never reach the log; network strings lose control characters and stop at 80. `teyla bridge status` adds `last pairing: timed out at 08:12` (and `last_pairing` in `--json`).
 - **The shared server records failed requests again.** `error.log` in `templates/platform/Caddyfile` now takes debug level: once any site on the box has `handle_errors`, Caddy logs every handled error there, so a 502 was written nowhere. 4xx errors are recorded too; addresses and keys stay out.
