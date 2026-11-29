@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 0.63.0 — 2026-11-29
+
 - **The Mac TestFlight build is the full app through `teyla bridge`.** `TeylaStore` (build 6, named Teyla) now compiles every admin section and talks to the `teyla bridge` launchd agent on `127.0.0.1:47321` instead of spawning the CLI: `TeylaCLI` runs over a `CommandTransport` (`ProcessTransport` in the full app, `BridgeTransport` with a keychain bearer token, base64 stdin/stdout and one retry on the same `request_id` in the store build). First run: Connect, then Allow in the dialog; without the agent the app shows `teyla bridge install` and keeps the relay-folder mode. 401 clears the token. Entitlement `network.client`; `[[release.store_target]]` is no longer frozen.
 - **`teyla bridge`: the sandboxed Teyla for Mac (TestFlight) can run `teyla` commands.** A launchd agent (`teyla bridge install`) serves protocol v1 on `127.0.0.1:47321`: pairing confirmed in a macOS dialog or by `teyla bridge approve CODE`, hashed tokens, an allow-list of exactly the commands and flags the app sends, a short list of readable files, `request_id` dedupe. A web page cannot reach it (`Origin` and `Host` checks). PRIVACY row 64.
 - `teyla growth visits` also reads a rolled access log file in the container (`log = "/path/access.log"` in the `[[visits]]` row), for a site that keeps its own log with an expiry instead of the container log.
