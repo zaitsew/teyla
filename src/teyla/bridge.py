@@ -583,7 +583,8 @@ class Handler(BaseHTTPRequestHandler):
         if (why := check_argv(argv)) is not None:
             argv0 = argv[0] if isinstance(argv, list) and argv and isinstance(argv[0], str) else None
             self._refuse(403, {"error": "not allowed", "argv0": argv0, "reason": why},
-                         f"command not allowed (argv0 {_safe(argv0, 40)!r}): {why}")
+                         f"command not allowed (argv0 {_safe(argv0, 40)!r}): "
+                         f"{'flag not allowed' if why.startswith('flag not allowed') else why}")   # why may echo a client flag
             return
         timeout = body.get("timeout", DEFAULT_RUN_TIMEOUT)
         if isinstance(timeout, bool) or not isinstance(timeout, int) or not 1 <= timeout <= 600:

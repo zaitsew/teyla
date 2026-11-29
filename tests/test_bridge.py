@@ -552,6 +552,13 @@ def test_refusals_are_logged_without_secrets(server, token, home, capsys):
         assert secret not in err
 
 
+def test_a_rejected_flag_is_not_logged(server, token, capsys):
+    call(server, "POST", "/v1/run", {"argv": ["state", "--secret-TOKEN\n2026-11-29T08:12:50 pair 123456 allowed"]}, token=token)
+    err = capsys.readouterr().err
+    assert "secret-TOKEN" not in err and "pair 123456 allowed" not in err and "refused 403 POST /v1/run" in err
+    assert bridge.last_pairing() is None
+
+
 def test_a_token_never_reaches_the_log(server, monkeypatch, capsys):
     monkeypatch.setattr(bridge, "_dialog", lambda m, t, c: "allow")
     _, out = call(server, "POST", "/v1/pair", {"client": "Teyla for Mac", "device": "d"})
