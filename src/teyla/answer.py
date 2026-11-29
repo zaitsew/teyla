@@ -7,15 +7,25 @@ Tried in order, and the first that works is reported as `via`:
    `codex queue --thread <session> --message <text>`, via `codex-queue`: that exits 0 but the
    message waits until the session is opened in the Codex app.
 2. Claude Code and the Claude desktop app: `claude --bg --resume <cliSessionId> [--permission-mode M] <text>`
-   in the session's directory (worktree if it still exists), via `claude-bg`.
-3. Fallback `opened`: the text goes to the clipboard and the session's link is opened.
+   in the session's directory (worktree if it still exists), via `claude-bg`. Only when no process holds
+   the session: `claude agents` lists every running one, and the desktop app keeps each open session
+   running while it is idle. `--bg --resume` of a running session starts a copy under a new id that
+   nobody sees (ask 33110a0f, 2026-11-28: the answer went to copy d3feea42 and the open session never
+   got it), so a running session skips this step.
+3. Fallback `opened`: the text goes to the clipboard and the session's link is opened. The owner still
+   has to paste it, so the item stays open.
 
 A started process is not a delivered answer. After a `codex-resume` or `claude-bg` start, the
 session's own transcript must gain a user entry holding the text, within a short bounded wait.
 Confirmed: the item is marked done with the note "answered in Teyla via <via>". Not confirmed in
 time: the result is ok with the detail "started, not confirmed yet" and the item stays open (the
-asks scan closes it once the reply shows in the transcript). `--dry` prints the commands and runs
-nothing. Every subprocess goes through `run`, so tests replace one function.
+asks scan closes it once the reply shows in the transcript). If the text shows up only in a copy
+(the session started running between the check and the start), the result says so: via
+`claude-bg-copy`, the copy's id in the detail, and the item is closed so the answer is not sent twice.
+
+Every result carries `closed`: true only when the item was marked done. The Mac app removes a card
+only then; otherwise the card stays and shows the detail. `--dry` prints the commands and runs
+nothing. Every subprocess goes through `run` or `claude_agents`, so tests replace those.
 """
 from __future__ import annotations
 
@@ -36,6 +46,8 @@ DETACH_WAIT_S = 3.0
 CONFIRM_WAIT_S = 10.0        # after a start: how long the transcript may take to show the text
 CONFIRM_POLL_S = 0.5
 NOT_CONFIRMED = "started, not confirmed yet"
+COPY_VIA = "claude-bg-copy"
+OPEN_DETAIL = "the session is open in Claude; the answer is on the clipboard, paste it there"
 PERMISSION_MODES = ("acceptEdits", "auto", "bypassPermissions", "manual", "dontAsk", "plan")
 OPENABLE = ("claude://", "codex://", "https://")
 QUEUE_DETAIL = "waits until the session is opened"
@@ -114,6 +126,25 @@ def claude_meta(cli_id: str) -> dict:
     return {}
 
 
+def claude_agents() -> list[dict] | None:
+    """`claude agents --json`: every Claude Code process that holds a session, interactive (the desktop
+    app keeps one per open session, idle or not) or background. None when it cannot be read."""
+    try:
+        r = subprocess.run(["claude", "agents", "--json"], capture_output=True, text=True, timeout=TIMEOUT)
+        rows = json.loads(r.stdout) if r.returncode == 0 else None
+    except (OSError, subprocess.TimeoutExpired, ValueError):
+        return None
+    return [x for x in rows if isinstance(x, dict)] if isinstance(rows, list) else None
+
+
+def claude_running(cli_id: str) -> bool:
+    """Does a process hold this session? Unknown counts as yes: a copy nobody sees is worse than a paste."""
+    rows = claude_agents()
+    if rows is None:
+        return True
+    return any(str(x.get("sessionId") or "") == cli_id and x.get("state") != "done" for x in rows)
+
+
 def claude_cwd(cli_id: str, meta: dict) -> str | None:
     found = _dir(meta.get("worktreePath"), meta.get("cwd"), meta.get("originCwd"))
     if found or meta:
@@ -172,9 +203,16 @@ def _squash(text: str) -> str:
 
 def arrived(conf: dict, before: dict[str, int], text: str) -> bool:
     """Has a user entry holding `text` been appended since `before`?"""
+    return arrived_in(conf, before, text) is not None
+
+
+def arrived_in(conf: dict, before: dict[str, int], text: str) -> str | None:
+    """The session id whose transcript gained a user entry holding `text` since `before`, or None.
+    The asking session's own id wins over a copy's."""
     want = _squash(text)
     if not want:
-        return False
+        return None
+    found = None
     for f in transcripts(conf):
         # Only the session's own transcript, or a copy that appeared after the start. Another session that
         # already existed in the same project may receive the same words; that is not this delivery.
@@ -192,18 +230,24 @@ def arrived(conf: dict, before: dict[str, int], text: str) -> bool:
             except ValueError:
                 continue
             if isinstance(o, dict) and any(want in _squash(t) for t in _user_texts(o, conf["kind"])):
-                return True
-    return False
+                sid = os.path.splitext(os.path.basename(f))[0] if conf["kind"] == "claude" else conf["session"]
+                if sid == conf["session"]:
+                    return sid
+                found = found or sid
+                break
+    return found
 
 
-def confirm_delivery(conf: dict, before: dict[str, int], text: str, wait_s: float) -> bool:
-    """Poll the transcript for at most `wait_s` seconds; always looks at least once."""
+def confirm_delivery(conf: dict, before: dict[str, int], text: str, wait_s: float) -> str | None:
+    """Poll the transcripts for at most `wait_s` seconds; always looks at least once. Returns the session
+    id that took the text (the asking one, or a copy), or None."""
     end = time.monotonic() + wait_s
     while True:
-        if arrived(conf, before, text):
-            return True
+        sid = arrived_in(conf, before, text)
+        if sid:
+            return sid
         if time.monotonic() >= end:
-            return False
+            return None
         time.sleep(CONFIRM_POLL_S)
 
 
@@ -228,7 +272,7 @@ def plan(a: asks.Ask, text: str) -> list[dict]:
     elif a.harness in ("claude-desktop", "claude-code") and a.session:
         meta = claude_meta(a.session)
         cwd = claude_cwd(a.session, meta)
-        if cwd:
+        if cwd and not claude_running(a.session):
             mode = meta.get("permissionMode")
             cmd = ["claude", "--bg", "--resume", a.session]
             if mode in PERMISSION_MODES:
@@ -237,7 +281,9 @@ def plan(a: asks.Ask, text: str) -> list[dict]:
                           "confirm": {"kind": "claude", "session": a.session}})
     target = open_target(a)
     if target:
-        steps.append({"via": "opened", "cmd": ["open", target], "cwd": None, "copy": True})
+        steps.append({"via": "opened", "cmd": ["open", target], "cwd": None, "copy": True,
+                      "running": a.harness in ("claude-desktop", "claude-code") and bool(a.session)
+                      and not any(s["via"] == "claude-bg" for s in steps)})
     return steps
 
 
@@ -254,7 +300,8 @@ def execute(step: dict, text: str) -> tuple[bool, str]:
         if code != 0:
             return False, f"could not copy the answer: {out}"
         code, out = run(step["cmd"])
-        return code == 0, ("answer copied to the clipboard and the session opened" if code == 0 else out)
+        done = OPEN_DETAIL if step.get("running") else "answer copied to the clipboard and the session opened"
+        return code == 0, (done if code == 0 else out)
     code, out = run(step["cmd"], cwd=step.get("cwd"), detach=step.get("detach"))
     return code == 0, (step.get("detail") or out) if code == 0 else (out or f"exit {code}")
 
@@ -266,7 +313,7 @@ def answer(a: asks.Ask, text: str, dry: bool = False, now: float | None = None,
     if a.harness == asks.DESIGN_HARNESS:
         return answer_design(a, text, dry)
     steps = plan(a, text)
-    base = {"ok": False, "via": "", "detail": "", "id": a.id}
+    base = {"ok": False, "via": "", "detail": "", "id": a.id, "closed": False}
     needs_mac = False
     if not clipboard:
         kept = [s for s in steps if not s.get("copy")]
@@ -280,19 +327,32 @@ def answer(a: asks.Ask, text: str, dry: bool = False, now: float | None = None,
         return base
     if dry:
         return {"ok": True, "via": steps[0]["via"], "detail": "would run: " + "  ||  ".join(describe(s) for s in steps),
-                "id": a.id, "dry": True}
+                "id": a.id, "dry": True, "closed": False}
     wait_s = CONFIRM_WAIT_S if wait_s is None else wait_s
     failures = []
     for s in steps:
         conf = s.get("confirm")
         before = snapshot(conf) if conf else {}
         ok, detail = execute(s, text)
-        if ok and conf and not confirm_delivery(conf, before, text, wait_s):
-            return {"ok": True, "via": s["via"], "detail": NOT_CONFIRMED, "id": a.id}
-        if ok:
-            _mark_done(a.id, s["via"], now)
-            return {"ok": True, "via": s["via"], "detail": detail, "id": a.id}
-        failures.append(f"{s['via']}: {detail}")
+        if not ok:
+            failures.append(f"{s['via']}: {detail}")
+            continue
+        if s.get("copy"):
+            # the owner still has to paste it: the item stays open, the asks scan closes it once it lands
+            return {"ok": True, "via": s["via"], "detail": detail, "id": a.id, "closed": False}
+        if conf:
+            took = confirm_delivery(conf, before, text, wait_s)
+            if took is None:
+                return {"ok": True, "via": s["via"], "detail": NOT_CONFIRMED, "id": a.id, "closed": False}
+            if took != conf["session"]:
+                # closed all the same: the copy acts on the answer, and a second send would do the work twice
+                short = took[:8]
+                detail = (f"the session was open, so Claude started a copy ({short}) that took the answer; "
+                          f"the open session did not get it. `claude attach {short}` shows the copy")
+                _mark_done(a.id, f"{COPY_VIA} {took}", now)
+                return {"ok": True, "via": COPY_VIA, "detail": detail, "id": a.id, "closed": True}
+        _mark_done(a.id, s["via"], now)
+        return {"ok": True, "via": s["via"], "detail": detail, "id": a.id, "closed": True}
     base["detail"] = "; ".join(failures + (["needs the Mac"] if needs_mac else []))
     return base
 
@@ -302,12 +362,12 @@ def answer_design(a: asks.Ask, text: str, dry: bool = False) -> dict:
     from . import design_cycle
     if dry:
         return {"ok": True, "via": "design-pick", "detail": "would write pick.yaml for " + a.session.partition("::")[2],
-                "id": a.id, "dry": True}
+                "id": a.id, "dry": True, "closed": False}
     try:
         res = design_cycle.answer_card(a.session, text)
     except design_cycle.DesignError as e:
-        return {"ok": False, "via": "", "detail": str(e), "id": a.id}
-    return {"ok": True, "via": "design-pick", "id": a.id,
+        return {"ok": False, "via": "", "detail": str(e), "id": a.id, "closed": False}
+    return {"ok": True, "via": "design-pick", "id": a.id, "closed": True,
             "detail": f"{res['id']}: picked {res['option']}; rule proposal {res['proposal'][:8]} waits for `teyla taste confirm`"}
 
 
@@ -328,7 +388,7 @@ def cmd_answer(args) -> int:
         return 64
     a, err = asks.resolve(words[0], asks.collect(max(asks.DEFAULT_DAYS, 365)))
     if a is None:
-        res = {"ok": False, "via": "", "detail": err, "id": ""}
+        res = {"ok": False, "via": "", "detail": err, "id": "", "closed": False}
     else:
         res = answer(a, " ".join(words[1:]).strip(), dry=args.dry)
     if args.json:

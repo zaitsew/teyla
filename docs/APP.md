@@ -159,8 +159,11 @@ continuation of an archived session without reopening it, and `codex exec resume
   - `line` is one line of status, for example "iPhone 1.1.5 (126) in TestFlight".
 - `running[]`: sessions active in the last 10 minutes: `{product, title, harness, model, since, link}`.
 
-`teyla answer --json` prints `{ok, via, detail, id}`; `--dry` adds `"dry": true` and runs nothing.
-`via` is `codex-resume`, `codex-queue`, `claude-bg` or `opened`.
+`teyla answer --json` prints `{ok, via, detail, id, closed}`; `--dry` adds `"dry": true` and runs nothing.
+`via` is `codex-resume`, `codex-queue`, `claude-bg`, `claude-bg-copy` or `opened`. `closed` is true only
+when the question was marked done. The app removes the card only then. Otherwise the card stays, with a
+note that says what happened: "opened" waits for the owner to paste, "started, not confirmed yet" waits
+for the session's transcript.
 
 Notes on the CLI as built:
 
