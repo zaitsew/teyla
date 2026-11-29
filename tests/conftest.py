@@ -51,6 +51,14 @@ def _teyla_home_in_tmp(tmp_path_factory, monkeypatch):
 
 
 @pytest.fixture(autouse=True)
+def _no_real_claude_agents(monkeypatch):
+    """`teyla answer` asks `claude agents --json` whether a session is running. The suite never asks this Mac's
+    Claude: no session is running unless a test says so."""
+    from teyla import answer
+    monkeypatch.setattr(answer, "claude_agents", lambda: [])
+
+
+@pytest.fixture(autouse=True)
 def _no_real_footprints(monkeypatch):
     """`load.snapshot` reads each pid's footprint from the kernel; the suite's fake `ps` rows carry pids that
     belong to real processes here. Tests that exercise the provider pass their own or call native_footprints."""

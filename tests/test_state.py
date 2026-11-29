@@ -527,7 +527,7 @@ def world(tmp_path, monkeypatch):
     monkeypatch.setattr(codex, "DEFAULT_ARCHIVE_ROOT", "")
     w.calls = Calls()
     monkeypatch.setattr(answer, "run", w.calls)
-    monkeypatch.setattr(answer, "confirm_delivery", lambda *a, **k: True)     # tests/test_answer_confirm.py covers it
+    monkeypatch.setattr(answer, "confirm_delivery", lambda conf, *a, **k: conf["session"])     # tests/test_answer_confirm.py covers it
     w.collect = lambda *a, **k: w.items
     monkeypatch.setattr(asks, "collect", w.collect)
     w.items = []
@@ -548,7 +548,7 @@ def test_claude_answer_resumes_in_the_background_in_the_session_directory(world)
     claude_session(world)
     a = ask("aaaa0001")
     r = answer.answer(a, "Keep 1.0", now=NOW)
-    assert r == {"ok": True, "via": "claude-bg", "detail": "out", "id": "aaaa0001"}
+    assert r == {"ok": True, "via": "claude-bg", "detail": "out", "id": "aaaa0001", "closed": True}
     c = world.calls.calls[0]
     assert c["cmd"] == ["claude", "--bg", "--resume", CLAUDE_SID, "--permission-mode", "bypassPermissions", "Keep 1.0"]
     assert c["cwd"] == str(world.work)
@@ -640,7 +640,7 @@ def test_answer_command_resolves_a_prefix_and_prints_json(world, capsys):
     world.items = [ask("aaaa0001"), ask("bbbb0002")]
     assert cli.main(["answer", "aaaa", "Keep", "1.0", "--json"]) == 0
     out = json.loads(capsys.readouterr().out)
-    assert out == {"ok": True, "via": "claude-bg", "detail": "out", "id": "aaaa0001"}
+    assert out == {"ok": True, "via": "claude-bg", "detail": "out", "id": "aaaa0001", "closed": True}
     assert world.calls.calls[0]["cmd"][-1] == "Keep 1.0"
     assert asks.load_state()["done"]["aaaa0001"]["note"].endswith("claude-bg")
 
