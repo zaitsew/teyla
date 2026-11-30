@@ -90,7 +90,7 @@ def _asks(now: float) -> list:
     try:
         reg = registry.load(strict=False)
         items = asks.collect(now=now, fetch=False, st=asks.load_state())   # `st` given: nothing is saved
-        return [a for a in items if a.status == "open" and a.kind not in ("reminder", "report")
+        return [a for a in items if a.status == "open" and a.kind not in ("reminder", "report", "status")
                 and not asks.is_muted(a, reg)]
     except Exception:  # noqa: BLE001
         return []

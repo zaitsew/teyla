@@ -178,6 +178,13 @@ def build_machine(root: pathlib.Path) -> dict:
         "postTurnSummary": {"status_category": "blocked", "status_detail": "zqasksdetail", "needs_action": ASKS_Q,
                             "summarizes_uuid": "zqasks-uuid"}}))
 
+    # the session also asked in its chat: a desktop status summary alone is closed by `teyla asks`, not listed
+    when = (dt.datetime.now(dt.timezone.utc) - dt.timedelta(days=2)).isoformat()
+    _write_jsonl(home / ".claude" / "projects" / SLUG / "zqasks-0000.jsonl", [
+        {"type": "user", "uuid": "zqasks-u0", "timestamp": when, "cwd": CWD, "message": {"role": "user", "content": "go"}},
+        {"type": "assistant", "uuid": "zqasks-uuid", "timestamp": when,
+         "message": {"role": "assistant", "content": [{"type": "text", "text": ASKS_Q + "?"}]}}])
+
     # --- ~/.teyla: config with the [env] a managed laptop needs, a reminder, and a fresh
     # update-check cache so doctor answers from it instead of the network.
     teyla = home / ".teyla"

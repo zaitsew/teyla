@@ -20,15 +20,17 @@ Sources (nothing is written to them; `docs/ASKS.md` has the field-by-field detai
 
 1. Claude desktop session metadata (`claude-code-sessions/<account>/<workspace>/local_*.json`,
    root overridable with `TEYLA_CLAUDE_SESSIONS`): a session whose `postTurnSummary` is `blocked`
-   or has a `needs_action` line.
+   or has a `needs_action` line. That summary is the app's own, not a question the session asked, so `settle`
+   closes it as kind `status`; it is never a decision.
 2. Claude Code transcripts: the last assistant turn waits when it calls `mcp__ccd_turn__wrap_up`
    with an `ask`, or its final text ends with a question. Only the end of the file is read.
 3. Codex rollouts: a `request_user_input_async` call with no output, or a final message that ends
    with a question. `codex exec` runs and spawned agents are automation and are skipped.
 4. Teyla's own needs-you queue: pending gated runs (`teyla inbox`) and reminders due within 7 days.
 
-Five automatic steps (`settle`) keep asks the owner never needed out of the list: a merged or closed PR (note
-`auto: PR merged <url>`); a status report, which is kind `report` (`auto: report`); repeats, which collapse into the
+Six automatic steps (`settle`) keep asks the owner never needed out of the list: a merged or closed PR (note
+`auto: PR merged <url>`); a status report, which is kind `report` (`auto: report`); a desktop session status
+summary nobody asked in the chat, which is kind `status` (`auto: session status, not asked`); repeats, which collapse into the
 newest ask that shows `(+N similar)` (repeat runs of one scheduled job by identity, other repeats by similarity);
 a scheduled task that is off (`auto: scheduled task off <id>`); and a "View in TestFlight" tap the cached TestFlight
 data shows done (`auto: testflight current <product>`). An ask that `needs_owner` (a price, a key or secret, another
@@ -71,7 +73,7 @@ TITLE_MAX = 100
 REMINDER_WINDOW_DAYS = 7
 TAIL_BYTES = 256 * 1024          # enough for the last turn of a transcript; they run to tens of MB
 STATE_KEEP_DAYS = 180
-KINDS = ("question", "blocked", "gate", "reminder", "report")
+KINDS = ("question", "blocked", "gate", "reminder", "report", "status")
 DESIGN_HARNESS = "teyla-design"      # an Ask from `teyla design options`: answered into pick.yaml, not into a session
 OPEN_LINK = "claude://claude.ai/epitaxy/"
 
@@ -111,7 +113,7 @@ def stamp_path() -> pathlib.Path:
 @dataclasses.dataclass
 class Ask:
     id: str
-    kind: str                 # question | blocked | gate | reminder | report (a status report, see `is_report`)
+    kind: str                 # question | blocked | gate | reminder | report (a status report, see `is_report`) | status (a desktop status summary)
     product: str
     title: str
     question: str
@@ -803,6 +805,7 @@ AUTO_RUN = "auto: repeat run of "      # note of an ask left by an earlier run o
 AUTO_OFF = "auto: scheduled task off " # note of an ask closed because its scheduled task is off
 AUTO_TF = "auto: testflight current "  # note of an ask closed because the tester can install the build
 AUTO_REPORT = "auto: report"           # note of a status report that was never a question
+AUTO_STATUS = "auto: session status, not asked"   # note of a desktop status summary nobody asked in the chat
 AUTO_CHORE = "auto: same chore "       # note of an ask that repeats a newer ask for the same manual chore
 COLLAPSED = (AUTO_DUP, AUTO_RUN, AUTO_CHORE)   # notes of an ask hidden under a newer one
 RUN_MIN_SESSIONS = 3                   # no scheduled-task signal: this many sessions with one title are one job
@@ -975,6 +978,28 @@ def _classify_reports(items: list["Ask"], st: dict, now: float) -> bool:
         elif a.status in ("open", "snoozed") and is_report(a):
             a.kind = "report"
             _auto_done(a, st, now, AUTO_REPORT)
+            changed = True
+    return changed
+
+
+def _classify_statuses(items: list["Ask"], st: dict, now: float) -> bool:
+    """A `blocked` ask is the desktop app's own status summary, not a question the session asked: kind `status`,
+    done. An undone one stays `blocked` and open: the owner reopened it on purpose. One closed on an earlier run whose
+    turn now reads as a question (the transcript was not readable then) opens again."""
+    changed = False
+    for a in items:
+        if a.id in st["undone"]:
+            continue
+        if a.status == "done" and a.note == AUTO_STATUS:
+            if a.kind == "blocked":
+                a.kind = "status"                            # closed on an earlier run: only the label is new
+            else:
+                st["done"].pop(a.id, None)                   # the session did ask: a decision after all
+                a.status, a.note = "open", ""
+                changed = True
+        elif a.status in ("open", "snoozed") and a.kind == "blocked":
+            a.kind = "status"
+            _auto_done(a, st, now, AUTO_STATUS)
             changed = True
     return changed
 
@@ -1193,14 +1218,16 @@ def settle(items: list["Ask"], now: float, *, st: dict | None = None, fetch: boo
 
     1. an ask whose PR was merged or closed after the ask is done (`auto: PR merged <url>`);
     2. a status report is not a question: kind `report`, done (`auto: report`);
-    3. the repeats of a newer ask collapse into it: repeat runs of one scheduled job by identity, then near-identical
+    3. a desktop status summary (kind `blocked`) is not a question: kind `status`, done
+       (`auto: session status, not asked`); an undone one stays open;
+    4. the repeats of a newer ask collapse into it: repeat runs of one scheduled job by identity, then near-identical
        questions by similarity (never `blocked` asks), then repeats of one manual chore ("Sign Chrome in") by the rule
        key of `chores.py` (`auto: same chore <id>`; never an ask with options, or one that `needs_owner`);
-    4. an ask of a scheduled task that is off closes (`auto: scheduled task off <id>`);
-    5. a request to tap "View in TestFlight" closes when the cached TestFlight data says the tester can install
+    5. an ask of a scheduled task that is off closes (`auto: scheduled task off <id>`);
+    6. a request to tap "View in TestFlight" closes when the cached TestFlight data says the tester can install
        (`auto: testflight current <product>`).
 
-    Steps 4 and 5 never touch an ask that `needs_owner`. All go through the done store, so `undo` reverses them and an
+    Steps 5 and 6 never touch an ask that `needs_owner`. All go through the done store, so `undo` reverses them and an
     undone ask is not touched again. `fetch` lets one batched `gh` query run for PRs the caches do not know; without
     it only caches are read. `tasks` ({id: on|off|once}) and `stores` (the portfolio cache's `stores`) are read from
     local files when not given. With `st` given the caller owns the store."""
@@ -1208,6 +1235,7 @@ def settle(items: list["Ask"], now: float, *, st: dict | None = None, fetch: boo
     st = load_state() if own else st
     changed = _resolve_prs(items, st, now, fetch=fetch, runner=runner)
     changed = _classify_reports(items, st, now) or changed
+    changed = _classify_statuses(items, st, now) or changed
     known = _known_words(registry.load())
     changed = _collapse_runs(items, st, now, known) or changed
     changed = _collapse(items, st, now, known) or changed
@@ -1221,12 +1249,12 @@ def settle(items: list["Ask"], now: float, *, st: dict | None = None, fetch: boo
             pass
 
 
-REASONS = ("resolved", "duplicates", "repeat_runs", "same_chore", "scheduled_off", "testflight_current", "reports")
+REASONS = ("resolved", "duplicates", "repeat_runs", "same_chore", "scheduled_off", "testflight_current", "reports", "statuses")
 
 
 def filtered_by_reason(items: list["Ask"]) -> dict:
     """How many asks each automatic step took out of the list: `resolved` (PR merged or closed), `duplicates` (similar
-    questions), `repeat_runs` (earlier runs of one job), `scheduled_off`, `testflight_current` and `reports`."""
+    questions), `repeat_runs` (earlier runs of one job), `scheduled_off`, `testflight_current`, `reports` and `statuses`."""
     out = dict.fromkeys(REASONS, 0)
     for a in items:
         n = a.note
@@ -1245,6 +1273,8 @@ def filtered_by_reason(items: list["Ask"]) -> dict:
                 out["testflight_current"] += 1
             elif a.status == "done" and n == AUTO_REPORT:
                 out["reports"] += 1
+            elif a.status == "done" and n == AUTO_STATUS:
+                out["statuses"] += 1
     return out
 
 
@@ -1259,7 +1289,7 @@ def filtered_line(resolved: int, dupes: int, more: dict | None = None) -> str:
     counts every collapsed repeat; `more` is `filtered_by_reason`'s dict, from which the other reasons are named."""
     more = more or {}
     extra = [(more.get("same_chore", 0), "same-chore repeats"), (more.get("scheduled_off", 0), "scheduled task off"), (more.get("testflight_current", 0), "TestFlight current"),
-             (more.get("reports", 0), "reports")]
+             (more.get("reports", 0), "reports"), (more.get("statuses", 0), "session statuses")]
     if not (resolved or dupes or any(n for n, _ in extra)):
         return ""
     runs = more.get("repeat_runs", 0)
