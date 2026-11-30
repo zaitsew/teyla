@@ -95,7 +95,7 @@ struct HomeContent: View {
     }
 }
 
-/// Five tiles, read from the snapshot. A figure the snapshot does not have is a dash, and the tile says why.
+/// Six tiles, read from the snapshot; the strip wraps them to the window width. A figure the snapshot does not have is a dash, and the tile says why.
 private struct PulseStrip: View {
     @Environment(AppModel.self) private var model
     let snapshot: Snapshot

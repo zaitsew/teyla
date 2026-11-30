@@ -2,7 +2,7 @@
 
     teyla subs [list] [--json]
     teyla subs add NAME [--monthly USD] [--category ai|cloud|tool|domain] [--renews YYYY-MM-DD]
-                        [--credits USD] [--note TEXT]
+                        [--credits USD] [--provider NAME] [--note TEXT]
     teyla subs set NAME [the same options; `none` clears one]
     teyla subs remove NAME
 
@@ -15,6 +15,7 @@ bank, so this list is what the owner states and nothing else: a field left out i
     category = "ai"            # ai | cloud | tool | domain
     renews = "2026-12-01"      # next renewal, an ISO date
     credits_usd = 200.0        # API credits the plan includes per month
+    provider = "anthropic"     # whose API the credits are for: anthropic | openai | xai | google | elevenlabs | text
     note = "free text"
 
 `teyla console money` sums `monthly_usd` into the forecast and names every row that has none.
@@ -33,7 +34,7 @@ from . import config
 from .control import state as control
 
 CATEGORIES = ("ai", "cloud", "tool", "domain")
-FIELDS = ("name", "monthly_usd", "category", "renews", "credits_usd", "note")
+FIELDS = ("name", "monthly_usd", "category", "renews", "credits_usd", "provider", "note")
 HEADER = ("# Recurring bills, kept by `teyla subs`. A field left out is unknown, never estimated.\n"
           "# monthly_usd is cash per month; credits_usd is API credit the plan includes.\n\n")
 
@@ -82,6 +83,14 @@ def _renews(v) -> str | None:
         raise SubsError(f"renews must be a date like 2026-12-01, not {v!r}") from None
 
 
+def _provider(v) -> str | None:
+    """Which provider's API a credit belongs to. Free text, lower case; `none` or empty means unset."""
+    if v is None:
+        return None
+    t = " ".join(str(v).split()).lower()
+    return None if t in ("", "none") else t[:40]
+
+
 def _note(v) -> str | None:
     if v is None:
         return None
@@ -96,7 +105,8 @@ def clean(raw: dict) -> dict:
         raise SubsError("a subscription needs a name")
     return {"name": name, "monthly_usd": _usd(raw.get("monthly_usd"), "monthly_usd"),
             "category": _category(raw.get("category")), "renews": _renews(raw.get("renews")),
-            "credits_usd": _usd(raw.get("credits_usd"), "credits_usd"), "note": _note(raw.get("note"))}
+            "credits_usd": _usd(raw.get("credits_usd"), "credits_usd"), "provider": _provider(raw.get("provider")),
+            "note": _note(raw.get("note"))}
 
 
 # --- the file ----------------------------------------------------------------------------------------------
@@ -219,10 +229,10 @@ def render(rows: list[dict]) -> str:
         return (f"no subscriptions listed ({path()})\n"
                 "add one with: teyla subs add NAME --monthly USD --category ai|cloud|tool|domain\n")
     w = max(len(r["name"]) for r in rows)
-    lines = [f"{'name':<{w}}  {'monthly':>9}  {'category':<8}  {'renews':<10}  {'credits':>8}  note"]
+    lines = [f"{'name':<{w}}  {'monthly':>9}  {'category':<8}  {'renews':<10}  {'credits':>8}  {'provider':<10}  note"]
     for r in rows:
         lines.append(f"{r['name']:<{w}}  {_money(r['monthly_usd']):>9}  {r['category'] or '-':<8}  "
-                     f"{r['renews'] or '-':<10}  {_money(r['credits_usd']):>8}  {r['note'] or ''}".rstrip())
+                     f"{r['renews'] or '-':<10}  {_money(r['credits_usd']):>8}  {r['provider'] or '-':<10}  {r['note'] or ''}".rstrip())
     f = forecast(rows)
     lines.append("")
     lines.append(f"cash per month: {_money(f['monthly_usd'])} across {f['priced']} priced subscription(s)"
@@ -234,7 +244,7 @@ def cmd_subs(args) -> int:
     action = args.action or "list"
     fields = {}
     for flag, key in (("monthly", "monthly_usd"), ("category", "category"), ("renews", "renews"),
-                      ("credits", "credits_usd"), ("note", "note")):
+                      ("credits", "credits_usd"), ("provider", "provider"), ("note", "note")):
         v = getattr(args, flag, None)
         if v is not None:
             fields[key] = None if v.strip().lower() == "none" else v
@@ -254,7 +264,7 @@ def cmd_subs(args) -> int:
             print(f"added {row['name']} ({path()})")
         elif action == "set":
             if not fields:
-                print("teyla: subs set needs at least one of --monthly --category --renews --credits --note",
+                print("teyla: subs set needs at least one of --monthly --category --renews --credits --provider --note",
                       file=sys.stderr)
                 return 2
             row = update(args.name, **fields)
@@ -277,6 +287,8 @@ def register(sp):
     q.add_argument("--category", metavar="CAT", help="ai, cloud, tool or domain")
     q.add_argument("--renews", metavar="DATE", help="next renewal, YYYY-MM-DD")
     q.add_argument("--credits", metavar="USD", help="API credit the plan includes per month")
+    q.add_argument("--provider", metavar="NAME", help="whose API the credits are for (anthropic, openai, xai, "
+                                                     "google, elevenlabs); `none` clears it")
     q.add_argument("--note", metavar="TEXT")
     q.add_argument("--json", action="store_true", help="list: JSON")
     return q

@@ -103,6 +103,42 @@ final class MoneyLogicTests: XCTestCase {
         XCTAssertFalse(none.detail.isEmpty)
     }
 
+    func testActualAndPotentialDecodeAndAnOlderReportStillDecodes() throws {
+        let report = try money(#"""
+        {"headline":{"label":"Actual cost per month","value":380.5,"detail":"$350 subscriptions + $30.50 API over credits; Anthropic API not read"},
+         "forecast":{"monthly_usd":350},
+         "actual":{"subscriptions_usd":350,"api_over_credit_usd":30.5,"monthly_usd":380.5,"unknown":["anthropic"],
+                   "unassigned_credits":[{"name":"Other","credits_usd":20}],
+                   "api":[{"provider":"openai","billed_usd_30d":130.5,"credits_usd":100,"over_credit_usd":30.5,"reason":null},
+                          {"provider":"anthropic","billed_usd_30d":null,"credits_usd":200,"over_credit_usd":null,"reason":"no admin key"}]},
+         "potential":{"label":"Potential API cost","note":"not billed","week_usd":5239.34,"month_usd":11553.36}}
+        """#)
+        XCTAssertEqual(report.actual?.monthlyUSD, 380.5)
+        XCTAssertEqual(report.actual?.unknown, ["anthropic"])
+        XCTAssertEqual(report.actual?.unassignedCredits.map(\.name), ["Other"])
+        XCTAssertEqual(MoneyLogic.actualCost(report).value, "$380")
+        XCTAssertEqual(MoneyLogic.potentialCost(report).value, "$11,553")
+        XCTAssertEqual(MoneyLogic.potentialCost(report).detail, "$5,239 this week · list price, not billed")
+        let rows = report.actual?.api ?? []
+        XCTAssertEqual(MoneyLogic.apiRow(rows[0]).value, "$30.50")
+        XCTAssertEqual(MoneyLogic.apiRow(rows[0]).detail, "billed $130 · credit $100 · over credit $30.50")
+        XCTAssertNil(MoneyLogic.apiRow(rows[1]).value, "an unread bill is a dash, never $0")
+        XCTAssertEqual(MoneyLogic.apiRow(rows[1]).detail, "Not read: no admin key")
+        let old = try money(#"{"forecast":{"monthly_usd":335},"spend":{"days30":{"list_usd":9000},"days7":{"list_usd":2000}}}"#)
+        XCTAssertNil(old.actual)
+        XCTAssertTrue(MoneyLogic.actualCost(old).detail.hasPrefix("Subscriptions only"))
+        XCTAssertEqual(MoneyLogic.potentialCost(old).value, "$9,000")
+    }
+
+    func testTheCompactMoneyPartReadsTheNewFieldsAsOptionals() throws {
+        let new = try JSONDecoder().decode(MoneyCompact.self, from: Data(#"{"monthly_usd":350,"actual_monthly_usd":352.5,"list_usd_7d":10,"list_usd_30d":40}"#.utf8))
+        XCTAssertEqual(new.actualMonthlyUSD, 352.5)
+        XCTAssertEqual(new.listUSD30d, 40)
+        let old = try JSONDecoder().decode(MoneyCompact.self, from: Data(#"{"monthly_usd":350,"list_usd_7d":10}"#.utf8))
+        XCTAssertNil(old.actualMonthlyUSD)
+        XCTAssertNil(old.listUSD30d)
+    }
+
     func testSubscriptionsPricedFirstThenTheUnpriced() throws {
         let rows = MoneyLogic.subscriptionsInOrder(try sample().subscriptions)
         XCTAssertEqual(rows.map(\.name), ["Assistant plan", "Second assistant plan", "Domain", "Hosting"])

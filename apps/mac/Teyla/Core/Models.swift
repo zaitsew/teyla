@@ -1537,23 +1537,31 @@ struct ConsoleSection: Decodable, Equatable, Sendable {
     var error: String?
     /// Operations: the machine's verdict and free disk.
     var machine: ConsoleMachine?
-    /// Money: the listed subscriptions per month, and the last 7 days at API list prices.
+    /// Money: the listed subscriptions per month, and the last 7 and 30 days at API list prices. `actualMonthlyUSD` is
+    /// the actual cost (subscriptions plus API billed over the included credits); an older CLI does not send it.
     var monthlyUSD: Double?
     var listUSD7d: Double?
+    var actualMonthlyUSD: Double?
+    var listUSD30d: Double?
 
     enum CodingKeys: String, CodingKey {
         case headline, error, machine
         case monthlyUSD = "monthly_usd"
         case listUSD7d = "list_usd_7d"
+        case actualMonthlyUSD = "actual_monthly_usd"
+        case listUSD30d = "list_usd_30d"
     }
 
     init(headline: ConsoleHeadline? = nil, error: String? = nil, machine: ConsoleMachine? = nil,
-         monthlyUSD: Double? = nil, listUSD7d: Double? = nil) {
+         monthlyUSD: Double? = nil, listUSD7d: Double? = nil, actualMonthlyUSD: Double? = nil,
+         listUSD30d: Double? = nil) {
         self.headline = headline
         self.error = error
         self.machine = machine
         self.monthlyUSD = monthlyUSD
         self.listUSD7d = listUSD7d
+        self.actualMonthlyUSD = actualMonthlyUSD
+        self.listUSD30d = listUSD30d
     }
 
     init(from decoder: Decoder) throws {
@@ -1563,6 +1571,8 @@ struct ConsoleSection: Decodable, Equatable, Sendable {
         machine = c.optional(.machine)
         monthlyUSD = c.optional(.monthlyUSD)
         listUSD7d = c.optional(.listUSD7d)
+        actualMonthlyUSD = c.optional(.actualMonthlyUSD)
+        listUSD30d = c.optional(.listUSD30d)
     }
 }
 

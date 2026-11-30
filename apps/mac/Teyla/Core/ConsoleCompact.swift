@@ -10,23 +10,29 @@ import Foundation
 /// Growth: the same keys as the full report, fewer of them (no episodes, trends, outreach, ads or draft text).
 typealias GrowthCompact = GrowthReport
 
-/// Money: the cash total, the unpriced rows counted, the week at API list price, and the next renewal.
+/// Money: the listed subscriptions and the actual cost, the unpriced rows counted, the API list price, and the next renewal.
 struct MoneyCompact: Decodable, Equatable, Sendable, ConsoleSectionData {
     var headline: ConsoleHeadline?
     var monthlyUSD: Double?
     /// How many listed rows have no price.
     var unpriced: Int?
-    /// The last 7 days at API list prices. Never cash.
+    /// The last 7 and 30 days at API list prices. Never billed.
     var listUSD7d: Double?
+    var listUSD30d: Double?
+    /// Subscriptions plus API billed over the included credits; nil from an older CLI.
+    var actualMonthlyUSD: Double?
     var nextRenewal: MoneyRenewal?
 
     enum CodingKeys: String, CodingKey {
         case headline, unpriced
         case monthlyUSD = "monthly_usd", listUSD7d = "list_usd_7d", nextRenewal = "next_renewal"
+        case listUSD30d = "list_usd_30d", actualMonthlyUSD = "actual_monthly_usd"
     }
 
     init(headline: ConsoleHeadline? = nil, monthlyUSD: Double? = nil, unpriced: Int? = nil, listUSD7d: Double? = nil,
-         nextRenewal: MoneyRenewal? = nil) {
+         nextRenewal: MoneyRenewal? = nil, listUSD30d: Double? = nil, actualMonthlyUSD: Double? = nil) {
+        self.listUSD30d = listUSD30d
+        self.actualMonthlyUSD = actualMonthlyUSD
         self.headline = headline
         self.monthlyUSD = monthlyUSD
         self.unpriced = unpriced
@@ -40,6 +46,8 @@ struct MoneyCompact: Decodable, Equatable, Sendable, ConsoleSectionData {
         monthlyUSD = c.optional(.monthlyUSD)
         unpriced = c.optional(.unpriced)
         listUSD7d = c.optional(.listUSD7d)
+        listUSD30d = c.optional(.listUSD30d)
+        actualMonthlyUSD = c.optional(.actualMonthlyUSD)
         nextRenewal = c.optional(.nextRenewal)
     }
 }

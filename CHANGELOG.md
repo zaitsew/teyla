@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- **Money: actual cost and potential API cost are two figures.** The console's Money headline is now "Actual cost per month": the listed subscriptions plus the API cost providers billed in 30 days over the API credits each plan includes. A credit is tied to a provider with `teyla subs set NAME --provider anthropic|openai|...`. A provider whose bill could not be read is named, never counted as $0. The new `potential` block is the list price of the local AI sessions per week and month, labelled "not billed". `compact` adds `actual_monthly_usd` and `list_usd_30d`. The Mac Home strip gets a Potential API cost tile, and the Money page an Actual cost breakdown.
+
 ## 0.64.0 — 2026-11-29
 
 - **Bridge pairing: Cancel frees the request, and the shell fallback shows while waiting.** When the app closes its `/v1/pair` connection (Cancel), the bridge notices within 0.5 s, kills the Allow dialog, drops the pending request and logs `pair CODE cancelled (client left)`; a new Connect no longer gets 429. The Connect page shows `teyla bridge pending` / `approve <code>` in the waiting state; the timed-out state no longer does, because the bridge has deleted the request by then.

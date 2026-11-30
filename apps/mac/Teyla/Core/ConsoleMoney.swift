@@ -1,9 +1,10 @@
 import Foundation
 
 // The Money section of `teyla console --json` (docs/CONSOLE.md): what leaves the owner's accounts.
-// Two kinds of money are kept apart on purpose. Cash is the sum of the subscriptions the owner lists, with no estimate.
-// List price is what the local AI sessions would cost at API prices: a subscription bills differently, so it is never
-// added to cash. A price the report does not carry is nil, and the page shows a dash with the reason.
+// Two kinds of money are kept apart on purpose. The actual cost is the subscriptions the owner lists plus the API cost
+// providers billed over the credits each plan includes, with no estimate. The potential API cost is what the local AI
+// sessions would cost at list prices: a subscription bills differently, so it is never added to the actual cost. A
+// price the report does not carry is nil, and the page shows a dash with the reason.
 
 struct MoneyRenewal: Decodable, Equatable, Sendable, Identifiable {
     var name: String
@@ -264,6 +265,123 @@ struct MoneyProvider: Decodable, Equatable, Sendable, Identifiable {
     }
 }
 
+/// One provider's API line in the actual cost: billed in 30 days, the credit its plan includes, the part over it.
+/// `billedUSD30` nil means the bill could not be read (`reason` says why); the part over the credit is then unknown, not $0.
+struct MoneyActualAPI: Decodable, Equatable, Sendable, Identifiable {
+    var provider: String
+    var billedUSD30: Double?
+    var creditsUSD: Double?
+    var overCreditUSD: Double?
+    var reason: String?
+
+    var id: String { provider }
+
+    enum CodingKeys: String, CodingKey {
+        case provider, reason
+        case billedUSD30 = "billed_usd_30d", creditsUSD = "credits_usd", overCreditUSD = "over_credit_usd"
+    }
+
+    init(provider: String, billedUSD30: Double? = nil, creditsUSD: Double? = nil, overCreditUSD: Double? = nil,
+         reason: String? = nil) {
+        self.provider = provider
+        self.billedUSD30 = billedUSD30
+        self.creditsUSD = creditsUSD
+        self.overCreditUSD = overCreditUSD
+        self.reason = reason
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        provider = try c.decode(String.self, forKey: .provider)
+        billedUSD30 = c.optional(.billedUSD30)
+        creditsUSD = c.optional(.creditsUSD)
+        overCreditUSD = c.optional(.overCreditUSD)
+        reason = c.optional(.reason)
+    }
+}
+
+/// A credit on a subscription that names no provider, so it cannot be set against any bill.
+struct MoneyUnassignedCredit: Decodable, Equatable, Sendable, Identifiable {
+    var name: String
+    var creditsUSD: Double?
+
+    var id: String { name }
+
+    enum CodingKeys: String, CodingKey { case name, creditsUSD = "credits_usd" }
+
+    init(name: String, creditsUSD: Double? = nil) {
+        self.name = name
+        self.creditsUSD = creditsUSD
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        name = try c.decode(String.self, forKey: .name)
+        creditsUSD = c.optional(.creditsUSD)
+    }
+}
+
+/// Actual cost per month: subscriptions plus the API billed over the included credits. Absent from an older CLI.
+struct MoneyActual: Decodable, Equatable, Sendable {
+    var subscriptionsUSD: Double?
+    var api: [MoneyActualAPI]
+    var apiOverCreditUSD: Double?
+    var monthlyUSD: Double?
+    /// Providers whose bill could not be read.
+    var unknown: [String]
+    var unassignedCredits: [MoneyUnassignedCredit]
+
+    enum CodingKeys: String, CodingKey {
+        case api, unknown
+        case subscriptionsUSD = "subscriptions_usd", apiOverCreditUSD = "api_over_credit_usd"
+        case monthlyUSD = "monthly_usd", unassignedCredits = "unassigned_credits"
+    }
+
+    init(subscriptionsUSD: Double? = nil, api: [MoneyActualAPI] = [], apiOverCreditUSD: Double? = nil,
+         monthlyUSD: Double? = nil, unknown: [String] = [], unassignedCredits: [MoneyUnassignedCredit] = []) {
+        self.subscriptionsUSD = subscriptionsUSD
+        self.api = api
+        self.apiOverCreditUSD = apiOverCreditUSD
+        self.monthlyUSD = monthlyUSD
+        self.unknown = unknown
+        self.unassignedCredits = unassignedCredits
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        subscriptionsUSD = c.optional(.subscriptionsUSD)
+        let rows: [LossyBox<MoneyActualAPI>] = c.lenient(.api, [])
+        api = rows.compactMap(\.value)
+        apiOverCreditUSD = c.optional(.apiOverCreditUSD)
+        monthlyUSD = c.optional(.monthlyUSD)
+        unknown = c.lenient(.unknown, [])
+        let credits: [LossyBox<MoneyUnassignedCredit>] = c.lenient(.unassignedCredits, [])
+        unassignedCredits = credits.compactMap(\.value)
+    }
+}
+
+/// Potential API cost: the list price of the local AI sessions per week and per month. Not billed.
+struct MoneyPotential: Decodable, Equatable, Sendable {
+    var note: String
+    var weekUSD: Double?
+    var monthUSD: Double?
+
+    enum CodingKeys: String, CodingKey { case note, weekUSD = "week_usd", monthUSD = "month_usd" }
+
+    init(note: String = "", weekUSD: Double? = nil, monthUSD: Double? = nil) {
+        self.note = note
+        self.weekUSD = weekUSD
+        self.monthUSD = monthUSD
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        note = c.lenient(.note, "")
+        weekUSD = c.optional(.weekUSD)
+        monthUSD = c.optional(.monthUSD)
+    }
+}
+
 struct MoneyCloud: Decodable, Equatable, Sendable, Identifiable {
     var name: String
     var kind: String?
@@ -366,6 +484,9 @@ struct MoneyActions: Decodable, Equatable, Sendable {
 struct MoneyReport: Decodable, Equatable, Sendable, ConsoleSectionData {
     var headline: ConsoleHeadline?
     var forecast: MoneyForecast?
+    /// Actual cost and potential API cost; nil from a CLI older than this split.
+    var actual: MoneyActual?
+    var potential: MoneyPotential?
     var subscriptions: [MoneySubscription]
     var spend: MoneySpend?
     var byProduct: [MoneyShare]
@@ -380,14 +501,17 @@ struct MoneyReport: Decodable, Equatable, Sendable, ConsoleSectionData {
     var file: String?
 
     enum CodingKeys: String, CodingKey {
-        case headline, forecast, subscriptions, spend, credits, providers, cloud, actions, file
+        case headline, forecast, actual, potential, subscriptions, spend, credits, providers, cloud, actions, file
         case byProduct = "by_product", byModel = "by_model", byDay = "by_day", creditsTotalUSD = "credits_total_usd"
     }
 
     init(headline: ConsoleHeadline? = nil, forecast: MoneyForecast? = nil, subscriptions: [MoneySubscription] = [],
          spend: MoneySpend? = nil, byProduct: [MoneyShare] = [], byModel: [MoneyShare] = [], byDay: [MoneyDay] = [],
          credits: [MoneyCredit] = [], creditsTotalUSD: Double? = nil, providers: [MoneyProvider] = [],
-         cloud: [MoneyCloud] = [], actions: MoneyActions? = nil, file: String? = nil) {
+         cloud: [MoneyCloud] = [], actions: MoneyActions? = nil, file: String? = nil, actual: MoneyActual? = nil,
+         potential: MoneyPotential? = nil) {
+        self.actual = actual
+        self.potential = potential
         self.headline = headline
         self.forecast = forecast
         self.subscriptions = subscriptions
@@ -407,6 +531,8 @@ struct MoneyReport: Decodable, Equatable, Sendable, ConsoleSectionData {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         headline = c.optional(.headline)
         forecast = c.optional(.forecast)
+        actual = c.optional(.actual)
+        potential = c.optional(.potential)
         let subs: [LossyBox<MoneySubscription>] = c.lenient(.subscriptions, [])
         subscriptions = subs.compactMap(\.value)
         spend = c.optional(.spend)
@@ -469,6 +595,38 @@ enum MoneyLogic {
         let detail = report.headline?.detail ?? ""
         if let monthly = report.forecast?.monthlyUSD { return (usd(monthly), detail.isEmpty ? "The subscriptions you list." : detail) }
         return (nil, detail.isEmpty ? "The report has no subscription total." : detail)
+    }
+
+    /// Actual cost per month and why: the report's own breakdown line. An older CLI has no `actual`, so the figure is the
+    /// listed subscriptions only and the detail says so.
+    static func actualCost(_ report: MoneyReport) -> (value: String?, detail: String) {
+        let detail = report.headline?.detail ?? ""
+        if let monthly = report.actual?.monthlyUSD {
+            return (usd(monthly), detail.isEmpty ? "Subscriptions plus API billed over the included credits." : detail)
+        }
+        if let monthly = report.forecast?.monthlyUSD { return (usd(monthly), "Subscriptions only. Update the teyla command for API cost.") }
+        return (nil, detail.isEmpty ? "The report has no subscription total." : detail)
+    }
+
+    /// Potential API cost: the 30-day list price as the figure, the week and "not billed" in the detail.
+    static func potentialCost(_ report: MoneyReport) -> (value: String?, detail: String) {
+        let month = report.potential?.monthUSD ?? report.spend?.days30?.listUSD
+        let week = report.potential?.weekUSD ?? report.spend?.days7?.listUSD
+        let weekText = usd(week).map { "\($0) this week · " } ?? ""
+        guard month != nil || week != nil else { return (nil, "The report has no list-price figure yet.") }
+        return (usd(month), weekText + "list price, not billed")
+    }
+
+    /// One provider's API row: the part over the credit as the figure, the bill and credit in words, or why it is unread.
+    static func apiRow(_ row: MoneyActualAPI) -> (value: String?, detail: String) {
+        guard let billed = row.billedUSD30 else {
+            let why = row.reason ?? ""
+            return (nil, "Not read: " + (why.isEmpty ? "no billing figure from this provider" : why))
+        }
+        var parts = ["billed \(usd(billed) ?? "")"]
+        parts.append(row.creditsUSD.flatMap(usd).map { "credit \($0)" } ?? "no credit")
+        parts.append("over credit \(usd(row.overCreditUSD ?? billed) ?? "")")
+        return (usd(row.overCreditUSD ?? billed), parts.joined(separator: " · "))
     }
 
     /// The subscriptions by price, the dearest first, the unpriced last (by name), so no row hides behind a dash.
