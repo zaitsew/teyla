@@ -296,6 +296,8 @@ def section(now: float | None = None) -> dict:
     credits = [{"name": r["name"], "credits_usd": r["credits_usd"], "monthly_usd": r["monthly_usd"],
                 "provider": r.get("provider")} for r in rows if r["credits_usd"] is not None]
     actual = _actual(rows, fc, usage)
+    if error:                         # a broken file means the subscriptions are unknown: no partial total
+        actual = {**actual, "monthly_usd": None, "api": [], "unknown": [], "api_over_credit_usd": 0.0}
     potential = {"label": "Potential API cost", "note": POTENTIAL_NOTE,
                  "week_usd": spend_block["days7"].get("list_usd"), "month_usd": spend_block["days30"].get("list_usd"),
                  "as_of": spend_block["as_of"]}

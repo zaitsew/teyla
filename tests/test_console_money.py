@@ -310,3 +310,11 @@ def test_compact_carries_the_new_figures_and_keeps_the_old_ones():
     c = cm.compact(cm.section(NOW))
     assert c["actual_monthly_usd"] == 380.0 and c["list_usd_30d"] == 100.0
     assert c["monthly_usd"] == 350.0 and c["list_usd_7d"] == 100.0
+
+
+def test_a_broken_subscriptions_file_gives_no_actual_total_even_with_billed_api():
+    subs.path().write_text("not [valid toml")
+    with_providers({"openai": {"billed_usd_30d": 50.0}})
+    sec = cm.section(NOW)
+    assert sec["actual"]["monthly_usd"] is None and sec["headline"]["value"] is None
+    assert cm.compact(sec)["actual_monthly_usd"] is None
