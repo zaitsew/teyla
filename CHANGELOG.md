@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 0.65.0 — 2026-11-30
+
 - **Money: actual cost and potential API cost are two figures.** The console's Money headline is now "Actual cost per month": the listed subscriptions plus the API cost providers billed in 30 days over the API credits each plan includes. A credit is tied to a provider with `teyla subs set NAME --provider anthropic|openai|...`. A provider whose bill could not be read is named, never counted as $0. The new `potential` block is the list price of the local AI sessions per week and month, labelled "not billed". `compact` adds `actual_monthly_usd` and `list_usd_30d`. The Mac Home strip gets a Potential API cost tile, and the Money page an Actual cost breakdown.
 
 ## 0.64.0 — 2026-11-29
