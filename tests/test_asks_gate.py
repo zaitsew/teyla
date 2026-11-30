@@ -596,3 +596,12 @@ def test_undo_reopens_a_status_as_blocked_and_a_second_settle_leaves_it_open(wor
 def test_the_filtered_line_names_session_statuses():
     line = asks.filtered_line(0, 0, {"statuses": 2})
     assert line == "filtered: 0 resolved (PR merged/closed), 0 duplicates, 2 session statuses — teyla asks --all"
+
+
+def test_a_status_closed_before_its_question_was_readable_opens_again():
+    a = ask("sta00002", kind="blocked", question="Run the deploy script, then send the form")
+    st = settle([a])
+    b = ask("sta00002", kind="question", question="Pick the tier?", options=["Pro", "Max"])
+    asks.apply_state([b], st, NOW)
+    asks.settle([b], NOW, st=st, tasks={}, stores={})
+    assert (b.kind, b.status, b.note) == ("question", "open", "") and "sta00002" not in st["done"]

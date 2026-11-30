@@ -984,13 +984,19 @@ def _classify_reports(items: list["Ask"], st: dict, now: float) -> bool:
 
 def _classify_statuses(items: list["Ask"], st: dict, now: float) -> bool:
     """A `blocked` ask is the desktop app's own status summary, not a question the session asked: kind `status`,
-    done. An undone one stays `blocked` and open: the owner reopened it on purpose."""
+    done. An undone one stays `blocked` and open: the owner reopened it on purpose. One closed on an earlier run whose
+    turn now reads as a question (the transcript was not readable then) opens again."""
     changed = False
     for a in items:
         if a.id in st["undone"]:
             continue
         if a.status == "done" and a.note == AUTO_STATUS:
-            a.kind = "status"                                # closed on an earlier run: only the label is new
+            if a.kind == "blocked":
+                a.kind = "status"                            # closed on an earlier run: only the label is new
+            else:
+                st["done"].pop(a.id, None)                   # the session did ask: a decision after all
+                a.status, a.note = "open", ""
+                changed = True
         elif a.status in ("open", "snoozed") and a.kind == "blocked":
             a.kind = "status"
             _auto_done(a, st, now, AUTO_STATUS)
