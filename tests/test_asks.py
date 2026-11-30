@@ -20,6 +20,14 @@ pytestmark = pytest.mark.usefixtures("fake_code_root")
 NOW = dt.datetime(2026, 10, 16, 12, 0, tzinfo=dt.timezone.utc).timestamp()
 HOME = "/Users/someone"          # a placeholder user, as the leak check allows
 
+@pytest.fixture(autouse=True)
+def _status_step_is_tested_apart(request, monkeypatch):
+    """These tests use desktop `needs_action` summaries as stand-in asks. The status step would close them, so it is
+    off here; the tests with "status" in their name run it for real."""
+    if "status" not in request.node.name:
+        monkeypatch.setattr(asks, "_classify_statuses", lambda items, st, now: False)
+
+
 
 def ts(days_ago: float = 0.0, minutes: float = 0.0) -> str:
     when = NOW - days_ago * 86400 + minutes * 60
@@ -676,3 +684,30 @@ def test_words_after_a_double_dash_are_literal(env, monkeypatch):
     monkeypatch.setattr(asks, "mark_done", lambda ids, note, now: (seen.update(ids=ids, note=note) or ([], 0)))
     assert cli.main(["asks", "done", "--note", "why", "--", "abc123", "-def456"]) == 0
     assert seen["ids"] == ["abc123", "-def456"]
+
+
+# --- a desktop status summary is not a decision --------------------------------------------------
+
+@pytest.mark.parametrize("archived", [True, False])
+def test_a_status_summary_nobody_asked_is_kind_status_and_done(env, archived):
+    desktop(env.desktop, "c1", needs="Run the deploy script, then send the form", summarizes="a9", archived=archived)
+    items = env.collect()
+    [item] = items
+    assert (item.kind, item.status, item.note) == ("status", "done", asks.AUTO_STATUS)
+    assert [a for a in items if a.status == "open"] == []
+    assert asks.filtered_by_reason(items)["statuses"] == 1
+
+
+@pytest.mark.parametrize("archived", [True, False])
+def test_a_blocked_status_without_a_needs_action_line_is_also_a_status(env, archived):
+    desktop(env.desktop, "c1", status="blocked", detail="Waiting on a flag.", summarizes="a9", archived=archived)
+    [item] = env.collect()
+    assert (item.kind, item.status) == ("status", "done")
+
+
+@pytest.mark.parametrize("archived", [True, False])
+def test_a_session_that_asked_in_its_wrap_up_stays_a_question(env, archived):
+    env.transcript("c1", [u("u1", "go"), a("a1", [wrap_up("Pick the tier?", "Both built.", ["Pro", "Max"])])])
+    desktop(env.desktop, "c1", needs="Decide the tier", summarizes="a1", archived=archived)
+    [item] = env.collect()
+    assert (item.kind, item.status) == ("question", "open")

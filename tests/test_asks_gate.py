@@ -13,6 +13,14 @@ from teyla import asks, cli, portfolio
 
 pytestmark = pytest.mark.usefixtures("fake_code_root")
 
+
+@pytest.fixture(autouse=True)
+def _status_step_is_tested_apart(request, monkeypatch):
+    """These tests build `blocked` asks to exercise the later steps (repeats, chores, schedule). The status step
+    would close them first, so it is off here; the tests with "status" in their name run it for real."""
+    if "status" not in request.node.name:
+        monkeypatch.setattr(asks, "_classify_statuses", lambda items, st, now: False)
+
 NOW = dt.datetime(2026, 11, 1, 12, 0, tzinfo=dt.timezone.utc).timestamp()
 DAY = 86400
 HOUR = 3600
@@ -171,7 +179,7 @@ def test_21_runs_of_a_disabled_job_collapse_and_close_into_nothing_open():
     assert st["done"]["run00"]["note"] == f"auto: scheduled task off {JOB}"
     assert sum(1 for a in items if a.status == "duplicate") == 20
     assert asks.filtered_by_reason(items) == dict(resolved=0, duplicates=0, repeat_runs=20, same_chore=0, scheduled_off=1,
-                                                 testflight_current=0, reports=0)
+                                                 testflight_current=0, reports=0, statuses=0)
 
 
 def test_a_deleted_job_closes_its_cards_when_the_store_is_readable():
@@ -538,7 +546,7 @@ def test_json_adds_filtered_by_reason_and_keeps_every_old_key(world, capsys):
     j = json.loads(capsys.readouterr().out)
     assert {"waiting", "archived", "generated", "items", "groups", "muted", "muted_products", "resolved",
             "duplicates", "filtered"} <= set(j)
-    assert j["filtered"] == dict(resolved=0, duplicates=0, repeat_runs=4, same_chore=0, scheduled_off=1, testflight_current=0, reports=1)
+    assert j["filtered"] == dict(resolved=0, duplicates=0, repeat_runs=4, same_chore=0, scheduled_off=1, testflight_current=0, reports=1, statuses=0)
     assert j["duplicates"] == 4 and j["waiting"] == 1 and "task" not in j["items"][0]
 
 
@@ -558,3 +566,33 @@ def test_the_filtered_line_is_unchanged_without_the_new_reasons():
 def test_the_task_id_is_internal_and_the_row_keeps_its_keys():
     d = ask("aaa", task=JOB).to_dict(NOW, attribution=True)
     assert "task" not in d and {"id", "kind", "product", "title", "question", "status", "ts", "age_s", "attributed_by"} <= set(d)
+
+
+# --- 3b. a desktop status summary is not a question -------------------------------------------------------
+
+def test_a_blocked_status_is_kind_status_and_done():
+    a = ask("sta00001", kind="blocked", question="Run the deploy script, then send the form")
+    st = settle([a])
+    assert (a.kind, a.status, a.note) == ("status", "done", asks.AUTO_STATUS) and st["done"]["sta00001"]["note"] == asks.AUTO_STATUS
+    assert asks.filtered_by_reason([a])["statuses"] == 1
+
+
+def test_a_question_is_not_a_status():
+    a = ask("qst00001", kind="question", question="Pick the tier?", options=["Pro", "Max"])
+    settle([a])
+    assert (a.kind, a.status) == ("question", "open")
+
+
+def test_undo_reopens_a_status_as_blocked_and_a_second_settle_leaves_it_open(world):
+    world.build = lambda: [ask("sta00001", kind="blocked", question="Run the deploy script, then send the form")]
+    assert open_ids(collect()) == []
+    lines, code = asks.undo(["sta00001"], NOW)
+    assert code == 0 and lines[0].startswith("reopened: sta00001")
+    for _ in range(2):
+        [a] = collect()
+        assert (a.kind, a.status) == ("blocked", "open")
+
+
+def test_the_filtered_line_names_session_statuses():
+    line = asks.filtered_line(0, 0, {"statuses": 2})
+    assert line == "filtered: 0 resolved (PR merged/closed), 0 duplicates, 2 session statuses — teyla asks --all"

@@ -152,7 +152,7 @@ def open_decisions_metric(now: float) -> dict:
     except Exception as e:  # noqa: BLE001
         return _missing(f"could not read the questions ({type(e).__name__})", "asks",
                         design_picks=design_picks_metric(now), decision_minutes=decision_minutes)
-    waiting = [a for a in items if a.status == "open" and a.kind not in ("reminder", "report")
+    waiting = [a for a in items if a.status == "open" and a.kind not in ("reminder", "report", "status")
                and not asks.is_muted(a, reg)]
     ages = sorted(((a, max(0, int((now - a.when) // 86400))) for a in waiting), key=lambda x: -x[1])
     by_age = {"0-7": 0, "8-14": 0, "15+": 0}

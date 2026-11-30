@@ -19,6 +19,14 @@ pytestmark = pytest.mark.usefixtures("fake_code_root")
 NOW = dt.datetime(2026, 10, 16, 12, 0, tzinfo=dt.timezone.utc).timestamp()
 HOME = "/Users/someone"
 
+@pytest.fixture(autouse=True)
+def _status_step_is_tested_apart(request, monkeypatch):
+    """These tests use desktop `needs_action` summaries as stand-in asks. The status step would close them, so it is
+    off here; the tests with "status" in their name run it for real."""
+    if "status" not in request.node.name:
+        monkeypatch.setattr(asks, "_classify_statuses", lambda items, st, now: False)
+
+
 
 def ts(days_ago: float = 0.0) -> str:
     return dt.datetime.fromtimestamp(NOW - days_ago * 86400, dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.000Z")

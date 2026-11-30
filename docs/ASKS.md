@@ -71,13 +71,14 @@ order, each through the done store in `~/.teyla/asks.json`, so `teyla asks undo 
 |---|---|---|
 | 1. PR state | an ask whose PR was merged or closed after the ask | `auto: PR merged <url>` |
 | 2. Reports | a status report shown as a question (kind `report`) | `auto: report` |
+| 2b. Session statuses | the desktop app's own status summary (kind `blocked`) when the session asked nothing in the chat (kind `status`) | `auto: session status, not asked` |
 | 3. Repeats | earlier runs of one job, near-identical questions, and repeats of one manual chore, folded into the newest | `auto: repeat run of <id>`, `auto: duplicate of <id>`, `auto: same chore <id>` |
 | 4. Scheduled task off | an ask from a scheduled task that is disabled or deleted | `auto: scheduled task off <task id>` |
 | 5. TestFlight | a request to tap "View in TestFlight" when the tester can already install | `auto: testflight current <product>` |
 
 The default listing hides what they took out and ends with one line, naming each reason that happened:
 
-    filtered: 3 resolved (PR merged/closed), 22 duplicates (20 repeat runs), 1 scheduled task off, 2 reports — teyla asks --all
+    filtered: 3 resolved (PR merged/closed), 22 duplicates (20 repeat runs), 1 scheduled task off, 2 reports, 1 session statuses — teyla asks --all
 
 `teyla asks --all` shows them, marked `done` or `duplicate`, with the note under the question. Age alone closes
 nothing: an old ask stays until a rule above, a later prompt in its session, or you close it.
@@ -100,6 +101,12 @@ starts with a heading (`## Status`), a bold label (`**Result:**`) or a report la
 waiting list and every count, and shows under `--all` as `[done, report]`. The rule is conservative. An ask that
 starts with an imperative verb ("Sign in to X", "Run the migration") or holds a request word ("please",
 "approve", "confirm", "sign in", "reply", "let me know") stays an ask, and so does any ask that offers options.
+
+**2b. Session statuses are not questions.** The desktop app writes its own post-turn summary (`needs_action`, or a
+`blocked` status). When the session asked nothing in the chat (no wrap-up `ask`, no trailing question), that summary is
+not a decision. It gets kind `status`, is closed with `auto: session status, not asked`, and shows under `--all`.
+`teyla asks undo <id>` reopens it as kind `blocked`, and it stays open. A chore named in it is still visible to
+`teyla you` (its delegation reads every ask, open or done) and on the session's own card.
 
 **3. Repeats.** Within one product:
 
@@ -154,7 +161,7 @@ that were closed because of it back under it; undoing a hidden repeat shows it a
 `teyla asks --json` adds `resolved` and `duplicates` (counts of PR-resolved asks, and of every repeat including
 repeat runs) and `filtered`, the count by reason:
 
-    "filtered": {"resolved": 0, "duplicates": 0, "repeat_runs": 20, "same_chore": 0, "scheduled_off": 1, "testflight_current": 0, "reports": 2}
+    "filtered": {"resolved": 0, "duplicates": 0, "repeat_runs": 20, "same_chore": 0, "scheduled_off": 1, "testflight_current": 0, "reports": 2, "statuses": 0}
 
 Here `same_chore` counts the chore repeats of step 3, `duplicates` counts near-identical questions only, so the top-level `duplicates` is `duplicates + repeat_runs`.
 `teyla state --json` adds `resolved` and `duplicates` to `totals`. The version of the snapshot stays 2.
