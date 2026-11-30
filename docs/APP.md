@@ -45,8 +45,10 @@ The window has three states.
 
 **Home.** A page that scrolls. Top to bottom:
 
-1. **The pulse strip and the Next line.** Five tiles: Decisions (opens the page), Running, Posts today
-   (`console.growth`), Cash per month (`console.money`, with the week at API list prices as its small line) and Disk free
+1. **The pulse strip and the Next line.** Six tiles: Decisions (opens the page), Running, Posts today
+   (`console.growth`), Actual cost per month (`console.money`: subscriptions plus API billed over the included credits,
+   with the CLI's breakdown as its small line), Potential API cost (the 30-day list price, with the week and "list price,
+   not billed" as its small line) and Disk free
    (`console.operations.machine`, with the verdict and the failures). A figure with no source shows a dash and the reason,
    never a zero. Under them, one line of at most 10 words names the top decision and opens it: `brief.line` when
    `brief.source` is `model` and it fits, otherwise a rule line, the product and the question's first words. A slot for
@@ -645,12 +647,17 @@ Preview hooks: `TEYLA_CONSOLE_FIXTURE` (default `console.v1.json` beside the sta
 
 ## Money page (from 2026-11-04)
 
-The page reads `console.money`. Cash and list price are kept apart on purpose: cash is the sum of the subscriptions the
-owner lists (`~/.teyla/subscriptions.toml`), and list price is what the local AI sessions would cost at API prices, which
-a subscription bills differently. List price is always labelled "Not cash" and is never added to cash. Top to bottom:
-four figures (cash per month, next renewal, credits included, Actions minutes); the subscriptions, the dearest first,
-with a dash and the reason for a row that has no price; what the AI providers billed in 30 days (a dash with the reason
-when there is no admin key); the list-price section with a 7 or 30 day switch, three figures (at list price, of which
+The page reads `console.money`. Actual cost and potential cost are kept apart on purpose: the actual cost is the
+subscriptions the owner lists (`~/.teyla/subscriptions.toml`) plus the API cost providers billed in 30 days over the
+credits each plan includes (a credit belongs to the provider named on the subscription, `teyla subs set NAME --provider`);
+a provider whose bill could not be read is named and counted as unknown, never as $0. The potential API cost is what the
+local AI sessions would cost at API list prices, which a subscription bills differently; it is labelled "not billed" and
+is never added to the actual cost. Top to bottom:
+five figures (actual cost per month, potential API cost with the week in its small line, next renewal, credits included,
+Actions minutes); the Actual cost breakdown (each subscription with its monthly price, then each provider's billed API
+cost, credit and part over the credit, or "Not read" with the reason); the subscriptions, the dearest first,
+with a dash and the reason for a row that has no price; what the AI providers billed in 30 days (only from a CLI without the split; a dash with the reason
+when there is no admin key); the Potential API cost section with a 7 or 30 day switch, three figures (at list price, of which
 subagents, billed by the API), the last 30 days as bars, and by product and by model with a bar against the largest row
 (six rows, then "Show all"); and the cloud and GitHub Actions rows. A cloud row that is also a subscription is not
 repeated. Dollars show whole for a round amount and two decimals otherwise; an amount under one cent reads "less than
@@ -890,7 +897,7 @@ screen sits on `Page`, with figures in a `StatStrip`, like the Mac.
 | Growth | The activity graph (17 weeks, today, streak, "+1"); posts today against the target, conversations this week, drafts waiting, slots with no draft; each channel with its post count; the queue; the pipeline; the products nobody tried to sell, which open Products. |
 | Products | As before, plus "Not tried to sell yet" on a product that has had no post, marketing or ICP meeting, and the earned stage ("Built") beside it. A product page leads with the startup block's next fact; see "The startup page on the phone". |
 | More | Money, Operations, Playbook, Settings. Each row shows its live figure. |
-| More > Money | Cash per month, AI at list price (never called cash), next renewal. |
+| More > Money | Cash per month, AI at list price (never called cash), next renewal. The iPhone still reads `monthly_usd` and `list_usd_7d`; it moves to the actual-cost split with the iOS parity train. |
 | More > Operations | Failures, disk free, whether the lid can close, and the failures that need you. |
 | More > Playbook | Contradictions, models to look at, what the wiki, your words, corrections and design decisions hold. |
 | More > Settings | The Mac this phone reads, the dictation language, what travels, the version. Moved from the Home toolbar. |

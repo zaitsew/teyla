@@ -13,7 +13,7 @@ The same words on both devices. Each screen answers one question and leads with 
 | Decisions | What can only I answer? | Open decisions |
 | Products | Which product gets the next push? | Products nobody has tried to sell yet |
 | Growth | Did every channel get its post today? | Posts today against the target, and qualified conversations this week |
-| Money | What leaves my accounts? | Forecast cash per month, kept apart from list-price equivalents |
+| Money | What leaves my accounts? | Actual cost per month (subscriptions plus billed API over the included credits), kept apart from the potential API cost at list price |
 | Operations | What failed or needs capacity? | Unresolved failures |
 | Playbook | What have we learned and standardized? | Unresolved contradictions |
 
@@ -50,23 +50,34 @@ is `null`, and the screen shows a dash with the reason. List-price figures are a
 - `compact`: the headline, `machine {verdict, disk_free_gb}`, `leave_ok` and the top three failures.
 
 ### money (`console_money.py`)
-Two kinds of number, kept apart. Cash comes from what the owner lists; list price comes from the sessions.
-- `headline {label: "Cash per month", value, detail}`: the sum of the priced subscriptions. `value` is `null` when
-  nothing is listed or the file is broken; `detail` names every row with no price.
+Two kinds of number, kept apart. Actual cost comes from what the owner lists and what the providers billed; potential
+cost comes from the sessions at API list price and is never billed.
+- `headline {label: "Actual cost per month", value, detail}`: `actual.monthly_usd`. `value` is `null` when nothing is
+  listed or the file is broken; `detail` reads like "$350 subscriptions + $0 API over credits; Anthropic API not
+  read" and also names every row with no price and every credit with no provider.
+- `actual {label, subscriptions_usd, api [{provider, billed_usd_30d, credits_usd, over_credit_usd, reason}],
+  api_over_credit_usd, monthly_usd, unknown [providers], unassigned_credits [{name, credits_usd}]}`.
+  `monthly_usd = subscriptions_usd + api_over_credit_usd`. A credit belongs to the provider named in the
+  subscription's `provider` field (`teyla subs set NAME --provider anthropic`), never guessed from the name.
+  `over_credit_usd = max(0, billed - credits)`, or `billed` when the provider has no credit. A provider whose billed
+  figure is `null` (no admin key) is listed in `unknown` with its `reason`; its `over_credit_usd` is `null`, not 0.
+- `potential {label: "Potential API cost", note, week_usd, month_usd, as_of}`: the 7 and 30 day list price of the local
+  AI sessions. Not billed; never added to `actual`.
 - `forecast {monthly_usd, priced, unpriced [names], by_category {}, renewals [{name, renews, days, monthly_usd}]}`.
-- `subscriptions [{name, monthly_usd, category, renews, credits_usd, note}]`, from the owner's
+- `subscriptions [{name, monthly_usd, category, renews, credits_usd, provider, note}]`, from the owner's
   `~/.teyla/subscriptions.toml` (`teyla subs`). Bills not listed there are `null`, never estimated.
 - `spend {label, as_of, days7, days30}`, each `{list_usd, sub_usd, sessions, billed_usd}`. `list_usd` is the API list
-  price of the local AI sessions and is never added to cash; `billed_usd` is what the providers' cost APIs billed for
+  price of the local AI sessions and is never added to the actual cost; `billed_usd` is what the providers' cost APIs billed for
   the products, `null` when no admin key could be read. Plus `by_product []`, `by_model []`, `by_day []` (30 days).
-- `credits [{name, credits_usd, monthly_usd}]`, `credits_total_usd`; `providers {provider: {billed_usd_30d, reason}}`.
+- `credits [{name, credits_usd, monthly_usd, provider}]`, `credits_total_usd`; `providers {provider: {billed_usd_30d, reason}}`.
 - `cloud []`: the cloud and domain subscriptions, and one `usage` row per GitHub account with its Actions minutes.
   `actions {minutes_used, minutes_included, paid_usd, accounts []}`. Hosting that nobody listed is absent, not zero.
 - `notes {part: reason}` and `file` (the path of the subscriptions file).
 - The session scan takes about 30 seconds, so `section()` never runs it. `prepare()` does, from `teyla console --refresh`
   and the detached refresh, at most every 6 hours, and caches it in `~/.teyla/console-money.json` (mode 0600). With no
   cache the usage fields are `null` and `notes.usage` says to refresh.
-- `compact`: the headline, `monthly_usd`, the count of unpriced rows, `list_usd_7d` and the next renewal.
+- `compact`: the headline, `actual_monthly_usd`, `monthly_usd` (listed subscriptions only), the count of unpriced rows,
+  `list_usd_7d`, `list_usd_30d` and the next renewal.
 
 ### playbook (`console_playbook.py`)
 - `headline`: "Unresolved contradictions", the count `teyla you` computes: themes that came back after a rule was

@@ -59,13 +59,15 @@ def test_the_forecast_adds_priced_rows_and_names_the_rest():
            ("Gamma", {"category": "cloud", "note": "price unknown"}),
            ("Delta", {"monthly_usd": 1, "category": "domain", "renews": "2027-06-01"}))
     sec = cm.section(NOW)
-    assert sec["headline"] == {"label": "Cash per month", "value": 221.5,
-                               "detail": "3 of 4 subscriptions priced; no price for Gamma"}
+    assert sec["headline"] == {"label": "Actual cost per month", "value": 221.5,
+                               "detail": "$221.50 subscriptions + $0 API over credits; "
+                                         "credit on Alpha has no provider; no price for Gamma"}
     f = sec["forecast"]
     assert f["unpriced"] == ["Gamma"] and f["by_category"] == {"ai": 200.0, "tool": 20.5, "cloud": 0.0, "domain": 1.0}
     assert [r["name"] for r in f["renewals"]] == ["Beta", "Alpha"]           # soonest first, Delta is too far
     assert f["renewals"][0]["days"] == 2
-    assert sec["credits"] == [{"name": "Alpha", "credits_usd": 200.0, "monthly_usd": 200.0}]
+    assert sec["credits"] == [{"name": "Alpha", "credits_usd": 200.0, "monthly_usd": 200.0,
+                                  "provider": None}]
     assert sec["credits_total_usd"] == 200.0
     names = [c["name"] for c in sec["cloud"]]
     assert names == ["Gamma", "Delta"]                                        # cloud and domain rows, no usage yet
@@ -116,7 +118,8 @@ def test_list_price_never_reaches_the_cash_figures():
     listed(("Alpha", {"monthly_usd": 20, "category": "ai"}))
     cm.config.write_private(cm.cache_path(), json.dumps(cm.aggregate([row(usd=5000)], NOW, bills(), actions())))
     sec = cm.section(NOW)
-    assert sec["headline"]["value"] == 20.0 and sec["forecast"]["monthly_usd"] == 20.0
+    assert sec["forecast"]["monthly_usd"] == 20.0
+    assert sec["headline"]["value"] == sec["actual"]["monthly_usd"] < 100      # billed API counts, list price does not
     assert sec["spend"]["days7"]["list_usd"] == 5000.0
     assert "Not cash" in sec["spend"]["label"]
     names = [c["name"] for c in sec["cloud"]]
@@ -132,7 +135,7 @@ def test_section_makes_no_network_call_and_scans_no_sessions(monkeypatch):
     monkeypatch.setattr(spend, "session_rows", boom)
     monkeypatch.setattr(spend, "actions_usage", boom)
     monkeypatch.setattr(providers, "read", boom)
-    assert cm.section(NOW)["headline"]["label"] == "Cash per month"
+    assert cm.section(NOW)["headline"]["label"] == "Actual cost per month"
 
 
 # --- the cache ---------------------------------------------------------------------------------------------
@@ -207,7 +210,7 @@ def test_compact_is_small_and_passes_an_error_through():
     c = cm.compact(cm.section(NOW))
     assert c["monthly_usd"] == 20.0 and c["unpriced"] == 1
     assert c["next_renewal"] == {"name": "Alpha", "renews": "2026-11-10", "days": 6}
-    assert c["list_usd_7d"] is None and c["headline"]["label"] == "Cash per month"
+    assert c["list_usd_7d"] is None and c["headline"]["label"] == "Actual cost per month"
     assert cm.compact({"error": "boom"}) == {"error": "boom"}
 
 
@@ -224,4 +227,86 @@ def test_a_failing_prepare_does_not_stop_the_section(monkeypatch):
     monkeypatch.setattr(cm, "prepare", lambda now=None, force=False: (_ for _ in ()).throw(OSError("full")))
     monkeypatch.setattr(console, "SECTIONS", {"money": "console_money"})
     rep = console.build(NOW)
-    assert rep["money"]["headline"]["label"] == "Cash per month"
+    assert rep["money"]["headline"]["label"] == "Actual cost per month"
+
+
+# --- actual vs potential -----------------------------------------------------------------------------------
+
+def with_providers(provs, rows=None):
+    usage = cm.aggregate(rows or [row(usd=5000)], NOW, bills(), actions())
+    usage["providers"] = provs
+    cm.config.write_private(cm.cache_path(), json.dumps(usage))
+
+
+def two_plans():
+    listed(("Claude", {"monthly_usd": 200, "category": "ai", "credits_usd": 200, "provider": "anthropic"}),
+           ("ChatGPT", {"monthly_usd": 100, "category": "ai", "credits_usd": 100, "provider": "openai"}),
+           ("Other", {"monthly_usd": 50, "category": "tool"}))
+
+
+def test_a_credit_maps_to_its_provider_and_billed_under_credit_is_zero_over():
+    two_plans()
+    with_providers({"openai": {"billed_usd_30d": 2.59}, "anthropic": {"billed_usd_30d": 150.0}})
+    a = cm.section(NOW)["actual"]
+    by = {r["provider"]: r for r in a["api"]}
+    assert by["openai"] == {"provider": "openai", "billed_usd_30d": 2.59, "credits_usd": 100.0,
+                            "over_credit_usd": 0.0, "reason": None}
+    assert by["anthropic"]["over_credit_usd"] == 0.0 and by["anthropic"]["credits_usd"] == 200.0
+    assert a["subscriptions_usd"] == 350.0 and a["api_over_credit_usd"] == 0.0 and a["monthly_usd"] == 350.0
+    assert a["unknown"] == [] and a["unassigned_credits"] == []
+
+
+def test_billed_over_the_credit_adds_the_difference_and_no_credit_adds_all():
+    two_plans()
+    with_providers({"openai": {"billed_usd_30d": 130.5}, "xai": {"billed_usd_30d": 4.0}})
+    sec = cm.section(NOW)
+    by = {r["provider"]: r for r in sec["actual"]["api"]}
+    assert by["openai"]["over_credit_usd"] == 30.5
+    assert by["xai"]["credits_usd"] is None and by["xai"]["over_credit_usd"] == 4.0
+    assert sec["actual"]["api_over_credit_usd"] == 34.5 and sec["actual"]["monthly_usd"] == 384.5
+    assert sec["headline"]["value"] == 384.5
+
+
+def test_an_unread_provider_is_unknown_and_never_counted_as_zero():
+    two_plans()
+    with_providers({"openai": {"billed_usd_30d": 2.59},
+                    "anthropic": {"billed_usd_30d": None, "reason": "no admin key"}})
+    sec = cm.section(NOW)
+    a = sec["actual"]
+    row_ = next(r for r in a["api"] if r["provider"] == "anthropic")
+    assert row_["billed_usd_30d"] is None and row_["over_credit_usd"] is None and row_["reason"] == "no admin key"
+    assert a["unknown"] == ["anthropic"] and a["monthly_usd"] == 350.0
+    assert "Anthropic API not read" in sec["headline"]["detail"]
+
+
+def test_a_credit_with_no_provider_is_listed_and_named():
+    listed(("Claude", {"monthly_usd": 200, "credits_usd": 200}))
+    sec = cm.section(NOW)
+    assert sec["actual"]["unassigned_credits"] == [{"name": "Claude", "credits_usd": 200.0}]
+    assert sec["actual"]["api"] == [] and "credit on Claude has no provider" in sec["headline"]["detail"]
+
+
+def test_a_credit_with_no_usage_cache_is_unknown():
+    two_plans()
+    a = cm.section(NOW)["actual"]
+    assert a["unknown"] == ["anthropic", "openai"] and a["monthly_usd"] == 350.0
+    assert a["api"][0]["reason"] == "no usage cache yet"
+
+
+def test_potential_is_list_price_by_week_and_month_and_not_billed():
+    two_plans()
+    with_providers({}, [row(usd=100, days_ago=2), row(usd=40, days_ago=20)])
+    pot = cm.section(NOW)["potential"]
+    assert pot["label"] == "Potential API cost" and "not billed" in pot["note"]
+    assert pot["week_usd"] == 100.0 and pot["month_usd"] == 140.0 and pot["as_of"] == NOW
+    sec = cm.section(NOW)
+    assert sec["actual"]["monthly_usd"] == 350.0                     # list price never reaches actual cost
+    assert sec["spend"]["days30"]["list_usd"] == 140.0               # the old block stays
+
+
+def test_compact_carries_the_new_figures_and_keeps_the_old_ones():
+    two_plans()
+    with_providers({"openai": {"billed_usd_30d": 130.0}}, [row(usd=100, days_ago=2)])
+    c = cm.compact(cm.section(NOW))
+    assert c["actual_monthly_usd"] == 380.0 and c["list_usd_30d"] == 100.0
+    assert c["monthly_usd"] == 350.0 and c["list_usd_7d"] == 100.0

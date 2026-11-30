@@ -178,7 +178,7 @@ enum StatTone: Equatable, Sendable {
 
 /// One tile of the strip at the top of Home. No value means a dash, and `detail` says why.
 struct PulseTile: Equatable, Identifiable, Sendable {
-    enum Kind: String, Sendable { case decisions, running, posts, cash, machine }
+    enum Kind: String, Sendable { case decisions, running, posts, cash, potential, machine }
 
     var kind: Kind
     var label: String
@@ -195,7 +195,7 @@ enum HomePulse {
 
     static func tiles(decisions: [Ask], running: Int, spend: (usd: Double, window: String)?, console: Console?) -> [PulseTile] {
         [decisionsTile(decisions), runningTile(running), postsTile(console?.growth), cashTile(console?.money, spend: spend),
-         machineTile(console?.operations)]
+         potentialTile(console?.money, spend: spend), machineTile(console?.operations)]
     }
 
     static func decisionsTile(_ asks: [Ask]) -> PulseTile {
@@ -215,13 +215,29 @@ enum HomePulse {
                          detail: reason(section) ?? headline?.detail ?? "")
     }
 
-    /// The owner's listed subscriptions; the small line is the week at API list prices, labelled as such.
+    /// Actual cost per month: the listed subscriptions plus the API billed over the credits each plan includes. The
+    /// small line is the CLI's own breakdown. An older CLI sends only the subscriptions, and the tile says so.
     static func cashTile(_ section: ConsoleSection?, spend: (usd: Double, window: String)?) -> PulseTile {
+        if let actual = section?.actualMonthlyUSD {
+            let detail = section?.headline?.detail ?? ""
+            return PulseTile(kind: .cash, label: "Actual cost per month", value: HomeText.dollars(actual),
+                             detail: detail.isEmpty ? "Subscriptions plus API over credits" : detail)
+        }
         let usd = section?.monthlyUSD ?? section?.headline?.number
+        return PulseTile(kind: .cash, label: "Actual cost per month", value: usd.map(HomeText.dollars),
+                         detail: usd != nil ? "Subscriptions only; update the teyla command for API cost"
+                             : reason(section) ?? section?.headline?.detail ?? "")
+    }
+
+    /// Potential API cost: the 30-day list price of the local AI sessions, with the week in the small line. Never billed.
+    static func potentialTile(_ section: ConsoleSection?, spend: (usd: Double, window: String)?) -> PulseTile {
         let week = (section?.listUSD7d).map { (usd: $0, window: "this week") } ?? spend
-        let detail = week.map { "\(HomeText.dollars($0.usd)) list price \($0.window)" }
-        return PulseTile(kind: .cash, label: "Cash per month", value: usd.map(HomeText.dollars),
-                         detail: detail ?? reason(section) ?? section?.headline?.detail ?? "")
+        let weekText = week.map { "\(HomeText.dollars($0.usd)) \($0.window) · " } ?? ""
+        let value = section?.listUSD30d.map(HomeText.dollars)
+        if value == nil, week == nil { return PulseTile(kind: .potential, label: "Potential API cost", value: nil,
+                                                       detail: reason(section) ?? "No list-price figure yet") }
+        return PulseTile(kind: .potential, label: "Potential API cost", value: value,
+                         detail: weekText + "list price, not billed")
     }
 
     static func machineTile(_ section: ConsoleSection?) -> PulseTile {

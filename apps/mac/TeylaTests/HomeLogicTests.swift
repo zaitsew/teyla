@@ -546,8 +546,8 @@ final class HomePulseTests: XCTestCase {
 
     func testAMissingConsoleIsADashWithAReasonNeverAZero() {
         let tiles = HomePulse.tiles(decisions: [], running: 0, spend: nil, console: nil)
-        XCTAssertEqual(tiles.map(\.kind), [.decisions, .running, .posts, .cash, .machine])
-        for tile in tiles where [.posts, .cash, .machine].contains(tile.kind) {
+        XCTAssertEqual(tiles.map(\.kind), [.decisions, .running, .posts, .cash, .potential, .machine])
+        for tile in tiles where [.posts, .cash, .potential, .machine].contains(tile.kind) {
             XCTAssertNil(tile.value, tile.label)
             XCTAssertEqual(tile.detail, HomePulse.notRead, tile.label)
         }
@@ -566,14 +566,44 @@ final class HomePulseTests: XCTestCase {
         XCTAssertEqual(tile.detail, "target 6 a day over 6 channels")
     }
 
-    func testCashLabelsTheWeekAsListPrice() {
+    func testActualCostShowsTheCliBreakdownNotTheListPrice() {
+        let headline = ConsoleHeadline(label: "Actual cost per month", number: 350,
+                                       detail: "$350 subscriptions + $0 API over credits; Anthropic API not read")
+        let tile = HomePulse.cashTile(ConsoleSection(headline: headline, monthlyUSD: 350, listUSD7d: 5239,
+                                                     actualMonthlyUSD: 350, listUSD30d: 11553), spend: nil)
+        XCTAssertEqual(tile.label, "Actual cost per month")
+        XCTAssertEqual(tile.value, "$350")
+        XCTAssertEqual(tile.detail, "$350 subscriptions + $0 API over credits; Anthropic API not read")
+        XCTAssertFalse(tile.detail.contains("list price"))
+    }
+
+    func testActualCostFromAnOlderCliSaysItIsSubscriptionsOnly() {
         let tile = HomePulse.cashTile(ConsoleSection(monthlyUSD: 450, listUSD7d: 1130), spend: nil)
         XCTAssertEqual(tile.value, "$450")
-        XCTAssertEqual(tile.detail, "$1,130 list price this week")
+        XCTAssertTrue(tile.detail.hasPrefix("Subscriptions only"), tile.detail)
+    }
+
+    func testPotentialShowsTheMonthWithTheWeekAndSaysNotBilled() {
+        let tile = HomePulse.potentialTile(ConsoleSection(listUSD7d: 5239, listUSD30d: 11553), spend: nil)
+        XCTAssertEqual(tile.kind, .potential)
+        XCTAssertEqual(tile.label, "Potential API cost")
+        XCTAssertEqual(tile.value, "$11,553")
+        XCTAssertEqual(tile.detail, "$5,239 this week · list price, not billed")
+    }
+
+    func testPotentialFromAnOlderCliShowsTheWeekAndNoMonth() {
+        let tile = HomePulse.potentialTile(ConsoleSection(listUSD7d: 1130), spend: nil)
+        XCTAssertNil(tile.value)
+        XCTAssertEqual(tile.detail, "$1,130 this week · list price, not billed")
+    }
+
+    func testPotentialWithNothingKnownIsADashWithAReason() {
+        XCTAssertEqual(HomePulse.potentialTile(ConsoleSection(), spend: nil).detail, "No list-price figure yet")
+        XCTAssertEqual(HomePulse.potentialTile(ConsoleSection(error: "boom"), spend: nil).detail, "Could not read: boom")
     }
 
     func testCashWithNothingListedStaysADash() {
-        let headline = ConsoleHeadline(label: "Cash per month", detail: "no subscriptions listed")
+        let headline = ConsoleHeadline(label: "Actual cost per month", detail: "no subscriptions listed")
         let tile = HomePulse.cashTile(ConsoleSection(headline: headline), spend: nil)
         XCTAssertNil(tile.value)
         XCTAssertEqual(tile.detail, "no subscriptions listed")

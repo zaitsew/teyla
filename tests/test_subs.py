@@ -11,7 +11,7 @@ from teyla import subs
 
 
 def args(action="list", name=None, **kw):
-    base = dict(action=action, name=name, monthly=None, category=None, renews=None, credits=None, note=None, json=False)
+    base = dict(action=action, name=name, monthly=None, category=None, renews=None, credits=None, provider=None, note=None, json=False)
     return argparse.Namespace(**{**base, **kw})
 
 
@@ -126,3 +126,14 @@ def test_a_failed_save_leaves_the_old_list_whole(monkeypatch):
         subs.add("Beta")
     assert subs.path().read_text() == before
     assert [p.name for p in subs.path().parent.iterdir() if p.name.endswith(".tmp")] == []
+
+
+def test_provider_is_optional_lowercased_and_cleared_by_none(capsys):
+    subs.add("Alpha", monthly_usd=20, credits_usd=20, provider=" Anthropic ")
+    assert subs.load()[0]["provider"] == "anthropic"
+    assert "anthropic" in subs.render(subs.load())
+    assert subs.cmd_subs(args("set", "Alpha", provider="none")) == 0
+    assert subs.load()[0]["provider"] is None
+    assert "provider" not in subs.path().read_text().split("[[subscription]]")[1]
+    subs.path().write_text('[[subscription]]\nname = "Old"\nmonthly_usd = 5.0\n')   # a file from before the field
+    assert subs.load()[0]["provider"] is None

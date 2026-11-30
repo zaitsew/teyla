@@ -4,12 +4,13 @@
 
 Two kinds of number, kept apart on purpose:
 
-    cash         the owner's own list, `~/.teyla/subscriptions.toml` (`teyla subs`). The headline is the sum of the
-                 priced rows; a row with no price adds nothing and is named. Teyla cannot read a bank, so a bill
-                 nobody listed is simply absent, never estimated.
-    list price   what the local AI sessions would cost at API list prices (`teyla spend`). A subscription bills
-                 differently, so these figures are labelled and never added to cash. The providers' own cost APIs,
-                 where an admin key exists, give `billed_usd` for the products.
+    actual       what leaves my accounts per month: the owner's listed subscriptions (`~/.teyla/subscriptions.toml`,
+                 `teyla subs`) plus the API cost the providers really billed in 30 days, minus the API credit each
+                 provider's subscription includes (a credit is tied to a provider by the row's `provider` field,
+                 never guessed from its name). A provider whose bill could not be read is named `unknown`, never
+                 counted as $0. Teyla cannot read a bank, so a bill nobody listed is absent, never estimated.
+    potential    what the local AI sessions would cost at API list prices (`teyla spend`), per week and per month.
+                 Not billed: a subscription bills differently, so it is never added to the actual cost.
 
 Reading the sessions takes about 25 seconds, so `section()` never does it. `prepare()` does, once in a while, from
 `teyla console --refresh` and the detached refresh `teyla state` starts; it writes `~/.teyla/console-money.json`
@@ -33,6 +34,9 @@ TOP_PRODUCTS = 15
 TOP_MODELS = 12
 RENEWAL_DAYS = 45
 LIST_LABEL = "API list price of local AI sessions; a subscription bills differently. Not cash."
+POTENTIAL_NOTE = "API list price of local AI sessions; not billed"
+PROVIDER_NAMES = {"anthropic": "Anthropic", "openai": "OpenAI", "xai": "xAI", "google": "Google",
+                  "elevenlabs": "ElevenLabs"}
 
 
 def cache_path():
@@ -205,17 +209,67 @@ def _cloud(rows: list[dict], usage: dict | None) -> list[dict]:
     return out
 
 
-def _headline(fc: dict, error: str | None, listed: int) -> dict:
-    label = "Cash per month"
+def _pname(p: str) -> str:
+    return PROVIDER_NAMES.get(p, p)
+
+
+def _actual(rows: list[dict], fc: dict, usage: dict | None) -> dict:
+    """Actual cost per month: subscriptions plus billed API cost over the included credits, per provider."""
+    credits: dict[str, float] = {}
+    unassigned = []
+    for r in rows:
+        if r["credits_usd"] is None:
+            continue
+        if r.get("provider"):
+            credits[r["provider"]] = round(credits.get(r["provider"], 0.0) + r["credits_usd"], 2)
+        else:
+            unassigned.append({"name": r["name"], "credits_usd": r["credits_usd"]})
+    billed = (usage or {}).get("providers") or {}
+    api, unknown = [], []
+    for p in list(billed) + [c for c in credits if c not in billed]:
+        b = (billed.get(p) or {}).get("billed_usd_30d")
+        cr = credits.get(p)
+        if b is None and cr is None:
+            continue
+        if b is None:
+            reason = (billed.get(p) or {}).get("reason") or (
+                "no usage cache yet" if usage is None else "no billing read for this provider")
+            over = None
+            unknown.append(p)
+        else:
+            reason = None
+            over = round(max(0.0, b - (cr or 0.0)), 2)
+        api.append({"provider": p, "billed_usd_30d": b, "credits_usd": cr, "over_credit_usd": over,
+                    "reason": reason})
+    over_total = round(sum(a["over_credit_usd"] for a in api if a["over_credit_usd"] is not None), 2)
+    subs_usd = fc["monthly_usd"]
+    return {"label": "Actual cost per month", "subscriptions_usd": subs_usd, "api": api,
+            "api_over_credit_usd": over_total,
+            "monthly_usd": (round((subs_usd or 0.0) + over_total, 2) if subs_usd is not None or api else None),
+            "unknown": unknown, "unassigned_credits": unassigned}
+
+
+def _headline(fc: dict, error: str | None, listed: int, actual: dict) -> dict:
+    label = "Actual cost per month"
     if error:
         return {"label": label, "value": None, "detail": error}
     if not listed:
         return {"label": label, "value": None,
                 "detail": "no subscriptions listed; add them with teyla subs add NAME --monthly USD"}
-    detail = f"{fc['priced']} of {listed} subscriptions priced"
+    detail = f"{_usd_text(actual['subscriptions_usd'])} subscriptions + " \
+             f"{_usd_text(actual['api_over_credit_usd'])} API over credits"
+    if actual["unknown"]:
+        detail += f"; {', '.join(_pname(p) for p in actual['unknown'])} API not read"
+    if actual["unassigned_credits"]:
+        detail += f"; credit on {', '.join(c['name'] for c in actual['unassigned_credits'])} has no provider"
     if fc["unpriced"]:
         detail += f"; no price for {', '.join(fc['unpriced'])}"
-    return {"label": label, "value": fc["monthly_usd"], "detail": detail}
+    return {"label": label, "value": actual["monthly_usd"], "detail": detail}
+
+
+def _usd_text(x: float | None) -> str:
+    x = x or 0.0
+    return f"${x:,.0f}" if abs(x - round(x)) < 0.005 else f"${x:,.2f}"
 
 
 def section(now: float | None = None) -> dict:
@@ -239,12 +293,18 @@ def section(now: float | None = None) -> dict:
     spend_block = {"label": LIST_LABEL, "as_of": (usage or {}).get("at"),
                    "days7": windows.get("days7") or {"list_usd": None, "billed_usd": None},
                    "days30": windows.get("days30") or {"list_usd": None, "billed_usd": None}}
-    credits = [{"name": r["name"], "credits_usd": r["credits_usd"], "monthly_usd": r["monthly_usd"]}
-               for r in rows if r["credits_usd"] is not None]
+    credits = [{"name": r["name"], "credits_usd": r["credits_usd"], "monthly_usd": r["monthly_usd"],
+                "provider": r.get("provider")} for r in rows if r["credits_usd"] is not None]
+    actual = _actual(rows, fc, usage)
+    potential = {"label": "Potential API cost", "note": POTENTIAL_NOTE,
+                 "week_usd": spend_block["days7"].get("list_usd"), "month_usd": spend_block["days30"].get("list_usd"),
+                 "as_of": spend_block["as_of"]}
     return {
-        "headline": _headline(fc, error, len(rows)),
+        "headline": _headline(fc, error, len(rows), actual),
+        "actual": actual,
+        "potential": potential,
         "forecast": {**fc, "by_category": _by_category(rows), "renewals": _renewals(rows, now),
-                     "label": "Cash per month: the owner's listed subscriptions, no estimates"},
+                     "label": "Listed subscriptions per month, no estimates"},
         "subscriptions": rows,
         "spend": spend_block,
         "by_product": (usage or {}).get("by_product"),
@@ -266,6 +326,8 @@ def compact(sec: dict) -> dict:
     fc = sec.get("forecast") or {}
     nxt = (fc.get("renewals") or [None])[0]
     return {"headline": sec.get("headline"), "monthly_usd": fc.get("monthly_usd"),
+            "actual_monthly_usd": (sec.get("actual") or {}).get("monthly_usd"),
+            "list_usd_30d": (sec.get("potential") or {}).get("month_usd"),
             "unpriced": len(fc.get("unpriced") or []),
             "list_usd_7d": ((sec.get("spend") or {}).get("days7") or {}).get("list_usd"),
             "next_renewal": ({k: nxt[k] for k in ("name", "renews", "days")} if nxt else None)}
