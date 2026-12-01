@@ -3,6 +3,9 @@
 ## Unreleased
 
 - **The disk guard steps in when a runaway process fills the disk.** On 2026-12-01 a hung `xctrace record` left 37 `instruments*.ktrace` files (44 GB) in `$TMPDIR` and the free space fell from 12.7 to 0.8 GB in 16 minutes while the sweep removed 0 B. Now: `storage sweep` has an "instruments traces" category (a file nothing holds open, or open and idle 30 min with no xctrace or DTServiceHub running; orphan `*.trace` bundles idle 30 min); `guard tick` stops an `xctrace record` that runs 10 min past its `--time-limit` (and its DTServiceHub: SIGTERM, 10 s, SIGKILL), logs pid, elapsed time, limit and trace path, posts a notification and runs the temp sweep (`guard.hung_tools=false` turns it off); under `sweep_critical_free_gb` the full sweep is due every 30 min, not 6 h; under that line, or after a 5 GB fall between ticks, the tick logs the 5 largest files changed in the last hour in the temp folders and puts the largest in the alert; and a sweep says "removed X claimed, freed Y" when the two differ by more than 1 GB (Chrome's code-sign clones share APFS blocks, so each was counted in full: "removed 46.4G" freed 2.8 GB on 2026-12-01).
+## 0.65.1 — 2026-12-01
+
+- **Decisions no longer shows cards nobody asked.** The desktop app's own summary at the end of a session (`needs_action` or a `blocked` status) asks nothing in the chat; it is a status or a chore list, not a decision. `teyla asks` now closes such a card as kind `status` (note `auto: session status, not asked`), and the filtered line and JSON gain `statuses`. A session that asked a question in its wrap-up still makes a decision card. The open list went from 23 cards to 12 (11 status cards closed). `teyla asks --all` shows a closed card, and `teyla asks undo <id>` brings it back. `scoreboard` and `slots` no longer count `status` as waiting, and `teyla sessions tidy` no longer keeps a session open only for a status summary.
 
 ## 0.65.0 — 2026-11-30
 
