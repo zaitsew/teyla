@@ -18,6 +18,11 @@ covers idle simulators. This sweeps the rest, each category with its own age and
                    same idle rule as temp builds, plus no open file (`lsof +D`). Never a mount point (or a
                    folder holding one), a git checkout (a pytest run may hold test repos), an edited Swift
                    package checkout, or a tree with .pem/.key/.p8/.p12 files
+- instruments traces  `instruments*.ktrace` files (what DTServiceHub writes for `xctrace record`) and orphan
+                   `*.trace` bundles directly in /tmp and $TMPDIR. A file goes when no process holds it
+                   open (`lsof`), or when it is open and idle >= 30 min but no xctrace or DTServiceHub runs;
+                   never one a live xctrace/DTServiceHub holds (2026-12-01: a hung `xctrace record` left 37
+                   files, 44 GB, in 16 minutes). A `.trace` bundle also needs 30 min idle, and no xctrace
 - release leftovers  XcodeDistPipeline.* folders `xcodebuild -exportArchive` leaves in $TMPDIR,
                    idle >= sweep_release_days (3)
 - simulators       devices named by storage.sim_prune_pattern, shut down and unused >= sweep_sim_days
@@ -44,6 +49,10 @@ covers idle simulators. This sweeps the rest, each category with its own age and
 - claude cli logs  ~/Library/Caches/claude-cli-nodejs files older than sweep_log_days (14)
 - routine logs     ~/Library/Logs/<sweep_log_glob> files over sweep_log_max_mb (50) cut to their last
                    20000 lines
+
+`done:` reports the bytes the categories counted and, when that is more than 1 GB above what the disk
+really gained, the measured gain too: APFS clones (Chrome's code-sign clones) share blocks, so each
+one's size is counted in full and frees almost nothing (2026-12-01: "removed 46.4G" for 2.8 GB).
 
 Under sweep_critical_free_gb the caches go whole: the next install or `docker pull` downloads again,
 which beats a full disk (2026-10-27: 3.6 GB free, and the hourly sweeps had freed nothing for a day).
@@ -566,6 +575,46 @@ def temp_dirs(ctx: Ctx) -> Result:
 
 # --- release leftovers ----------------------------------------------------------------------
 
+# --- instruments traces -----------------------------------------------------------------------
+
+KTRACE_GLOB = "instruments*.ktrace"
+TRACE_IDLE_MIN = 30
+# A process that may be writing an Instruments trace right now.
+TRACE_WRITER = re.compile(r"(^|/)(xctrace|DTServiceHub|instruments)(\s|$)")
+
+
+def instruments_traces(ctx: Ctx) -> Result:
+    r = Result("instruments traces")
+    cutoff = ctx.now - TRACE_IDLE_MIN * 60
+    writer = _running(ctx, TRACE_WRITER)   # unknown process list counts as running
+    seen = set()
+    for root in ctx.tmp_roots:
+        found = [(f, False) for f in sorted(pathlib.Path(root).glob(KTRACE_GLOB))]
+        found += [(f, True) for f in sorted(pathlib.Path(root).glob("*.trace"))]
+        for f, bundle in found:
+            real = os.path.realpath(f)
+            if real in seen or f.is_symlink() or ctx.mount_point(f):
+                continue
+            seen.add(real)
+            if bundle and (not f.is_dir() or writer):
+                continue
+            stale = not _any_newer(f, cutoff)
+            if bundle and not stale:
+                continue
+            if _open_files(ctx, f):
+                if writer or not stale:
+                    continue
+            size = ctx.size(f)
+            label = str(f).removeprefix("/private")
+            if ctx.dry or _rm(f):
+                r.bytes += size
+                r.items += 1
+                r.lines.append(f"{_verb(ctx, 'removed', 'would remove')} Instruments trace {label} ({_fmt(size)})")
+            else:
+                r.lines.append(f"could not remove Instruments trace {label}")
+    return r
+
+
 def release_leftovers(ctx: Ctx) -> Result:
     r = Result("release leftovers")
     days = 2 / 24 if ctx.free < ctx.cfg["urgent_free_gb"] * GIB else ctx.cfg["release_days"]
@@ -800,7 +849,12 @@ def app_caches(ctx: Ctx) -> Result:
         # 2026-11-15: 16 GB free, and pending updates downloaded 2-5 days earlier held 1.1 GB the
         # 7-day rule kept. An update the app fetches again beats a guard that refuses builds for disk.
         days = min(days, URGENT_APP_CACHE_MIN)
+    seen = set()
     for label, d, minutes in [(*x, days) for x in _app_cache_dirs(ctx)] + _tool_leftovers(ctx):
+        real = os.path.realpath(d)
+        if real in seen:
+            continue   # the same folder reached by two names counts once
+        seen.add(real)
         if not idle(ctx, d, minutes) or ctx.mount_point(d):
             continue
         size = ctx.size(d)
@@ -1143,7 +1197,7 @@ def routine_logs(ctx: Ctx) -> Result:
 # (name, function, part of --temp)
 # temp dirs runs before temp builds: what it takes whole is not counted again as Xcode output.
 CATEGORIES = (("temp dirs", temp_dirs, True), ("temp builds", temp_builds, True),
-              ("release leftovers", release_leftovers, True),
+              ("instruments traces", instruments_traces, True), ("release leftovers", release_leftovers, True),
               ("simulators", simulators, False), ("DerivedData", derived_data, False),
               ("codex runtimes", codex_runtimes, False), ("app caches", app_caches, False),
               ("package caches", package_caches, False),
@@ -1194,6 +1248,15 @@ def lock():
         _rm(d)
 
 
+INFLATED_BYTES = GIB   # claimed minus measured gain above this is reported
+
+
+def inflated(claimed: int, freed: int) -> bool:
+    """The categories counted more than 1 GB above what the disk gained (shared APFS blocks, or something else wrote)."""
+    return claimed - freed > INFLATED_BYTES
+
+
+
 def run(cfg: dict | None = None, dry: bool = False, temp_only: bool = False, ctx: Ctx | None = None) -> dict:
     """Sweep. Returns {"dry", "temp_only", "free_before", "free_after", "total", "categories", "lines"}.
     A dry run touches nothing and takes no lock."""
@@ -1225,6 +1288,7 @@ def run(cfg: dict | None = None, dry: bool = False, temp_only: bool = False, ctx
             busy = str(e)
     total = sum(r.bytes for r in results)
     free_after = ctx.free if dry else storage.disk()["free"]
+    freed = max(0, free_after - ctx.free)
     out = []
     if busy:
         if not temp_only:
@@ -1237,12 +1301,14 @@ def run(cfg: dict | None = None, dry: bool = False, temp_only: bool = False, ctx
         if dry:
             out.append(f"done (dry): would free about {_fmt(total)}; {_fmt(ctx.free)} free now")
         elif not quiet_temp:
-            out.append(f"done: removed {_fmt(total)}; {_fmt(free_after)} free, was {_fmt(ctx.free)}")
+            out.append(f"done: removed {_fmt(total)}; {_fmt(free_after)} free, was {_fmt(ctx.free)}"
+                       if not inflated(total, freed) else
+                       f"done: removed {_fmt(total)} claimed, freed {_fmt(freed)}; {_fmt(free_after)} free, was {_fmt(ctx.free)}")
         if not temp_only:
             out.append("not touched: transcripts, the Trash, iOS runtimes, model caches, Docker volumes, worktrees "
                        "(see `teyla storage`)")
     return {"dry": dry, "temp_only": temp_only, "busy": bool(busy), "free_before": ctx.free, "free_after": free_after,
-            "total": total, "categories": [r.as_dict() for r in results], "lines": out}
+            "total": total, "freed": freed, "categories": [r.as_dict() for r in results], "lines": out}
 
 
 def write_log(lines: list[str]) -> None:
