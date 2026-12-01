@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- **Decisions no longer shows cards nobody asked.** The desktop app's own summary at the end of a session (`needs_action` or a `blocked` status) asks nothing in the chat; it is a status or a chore list, not a decision. `teyla asks` now closes such a card as kind `status` (note `auto: session status, not asked`), and the filtered line and JSON gain `statuses`. A session that asked a question in its wrap-up still makes a decision card. The open list went from 23 cards to 12 (11 status cards closed). `teyla asks --all` shows a closed card, and `teyla asks undo <id>` brings it back. `scoreboard` and `slots` no longer count `status` as waiting, and `teyla sessions tidy` no longer keeps a session open only for a status summary.
+
 ## 0.65.0 — 2026-11-30
 
 - **Money: actual cost and potential API cost are two figures.** The console's Money headline is now "Actual cost per month": the listed subscriptions plus the API cost providers billed in 30 days over the API credits each plan includes. A credit is tied to a provider with `teyla subs set NAME --provider anthropic|openai|...`. A provider whose bill could not be read is named, never counted as $0. The new `potential` block is the list price of the local AI sessions per week and month, labelled "not billed". `compact` adds `actual_monthly_usd` and `list_usd_30d`. The Mac Home strip gets a Potential API cost tile, and the Money page an Actual cost breakdown.
