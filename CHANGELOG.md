@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 0.65.3 — 2026-12-01
+
 - **The guard also stops an orphan Instruments helper.** When `xctrace` exits or is killed but its `DTServiceHub` keeps recording, the helper keeps writing `instruments*.ktrace` files, and the sweep skips them because they are open. `guard tick` now stops a `DTServiceHub` (SIGTERM, 10 s, SIGKILL) when no xctrace or Instruments process is alive, it holds an open `instruments*.ktrace` in the temp folders (`lsof -p`), it has run 10 minutes, and either those files total 1 GB or the disk is under `sweep_urgent_free_gb` (20). A hub with no open ktrace (Xcode debugging) is never touched. It logs pid, elapsed time, file count and size, posts a notification, adds an alert note and runs the temp sweep; `--dry` only reports, and `guard.hung_tools=false` turns it off with the xctrace step.
 
 ## 0.65.2 — 2026-12-01
