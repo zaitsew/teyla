@@ -580,7 +580,8 @@ def temp_dirs(ctx: Ctx) -> Result:
 KTRACE_GLOB = "instruments*.ktrace"
 TRACE_IDLE_MIN = 30
 # A process that may be writing an Instruments trace right now.
-TRACE_WRITER = re.compile(r"(^|/)(xctrace|DTServiceHub|instruments)(\s|$)")
+# Instruments.app's executable is "Instruments": someone may be reading a trace in it.
+TRACE_WRITER = re.compile(r"(^|/)(xctrace|DTServiceHub|instruments)(\s|$)", re.I)
 
 
 def instruments_traces(ctx: Ctx) -> Result:
@@ -602,7 +603,8 @@ def instruments_traces(ctx: Ctx) -> Result:
             if bundle and not stale:
                 continue
             if _open_files(ctx, f):
-                if writer or not stale:
+                # A bundle some process holds open is never removed, whatever the process is called.
+                if bundle or writer or not stale:
                     continue
             size = ctx.size(f)
             label = str(f).removeprefix("/private")

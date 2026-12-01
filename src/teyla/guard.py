@@ -458,9 +458,11 @@ def hung_tools(procs: list, tools: tuple = HUNG_TOOLS) -> list[dict]:
             if limit is None or r.etime_s <= limit + t.grace_s:
                 continue
             m = t.output.search(r.command) if t.output else None
-            kids = [c.pid for c in procs if c.ppid == r.pid and any(c.command.split(" ", 1)[0].endswith(n) for n in t.children)]
+            kids = [(c.pid, c.etime_s, n) for c in procs if c.ppid == r.pid for n in t.children
+                    if c.command.split(" ", 1)[0].endswith(n)]
             out.append({"tool": t.name, "pid": r.pid, "elapsed_s": r.etime_s, "limit_s": limit,
-                        "output": m.group(1).strip('"') if m else "?", "children": kids})
+                        "output": m.group(1).strip('"') if m else "?", "children": [k[0] for k in kids],
+                        "kids": kids, "match": t.match})
     return out
 
 
@@ -472,6 +474,17 @@ def _span(seconds: float) -> str:
 def _default_tmp_roots() -> list:
     from . import storage_sweep
     return storage_sweep.default_tmp_roots()
+
+
+def _same_process(row: dict, now: float, etime_s: int | None, match: re.Pattern, child: str | None) -> bool:
+    """The pid still runs the process the scan saw: its command matches (the tool's pattern, or the child's
+    program name) and it started when the scan's elapsed time says."""
+    began = _lstart_epoch(row["lstart"])
+    if etime_s is None or began is None or abs(began - (now - etime_s)) > START_TOLERANCE_S + 2:
+        return False
+    if child is not None:
+        return row["command"].split(" ", 1)[0].endswith(child)
+    return bool(match.search(row["command"]))
 
 
 def step_in(conf: dict, env: Env, now: float, dry: bool = False) -> tuple[list[str], list[str]]:
@@ -491,8 +504,15 @@ def step_in(conf: dict, env: Env, now: float, dry: bool = False) -> tuple[list[s
             if dry:
                 lines.append(f"would stop {label}")
                 continue
-            rows = [r for r in (storage_procs.lookup(env.ctx, pid) for pid in [h["pid"], *h["children"]])
-                    if r is not None and r["uid"] == env.ctx.uid]
+            rows = []
+            for pid, etime, ident in [(h["pid"], h["elapsed_s"], None), *h["kids"]]:
+                row = storage_procs.lookup(env.ctx, pid)
+                if row is None:
+                    continue
+                if not _same_process(row, now, etime, h["match"], ident) or row["uid"] != env.ctx.uid:
+                    lines.append(f"skipped pid {pid}: no longer the {ident or h['tool']} process seen hung (pid reused?)")
+                    continue
+                rows.append(row)
             killed, problems = storage_procs.terminate(env.ctx, rows)
             how = ", ".join(f"pid {r['pid']} {how}" for r, how in killed) or "nothing stopped"
             lines.append(f"stopped {label} ({how})")
@@ -531,10 +551,12 @@ def recent_big_files(roots: list, now: float, budget_s: float = 5.0, window_s: f
         base = real.count(os.sep)
         for dirpath, dirnames, filenames in os.walk(real, onerror=lambda e: None):
             if clock() > stop:
-                break
+                return sorted(found, reverse=True)[:top]
             if dirpath.count(os.sep) - base >= WRITER_MAX_DEPTH:
                 dirnames[:] = []
             for n in filenames:
+                if clock() > stop:
+                    return sorted(found, reverse=True)[:top]
                 p = os.path.join(dirpath, n)
                 try:
                     st = os.lstat(p)
@@ -546,7 +568,7 @@ def recent_big_files(roots: list, now: float, budget_s: float = 5.0, window_s: f
     return found[:top]
 
 
-def name_writer(snap: load.Snapshot, conf: dict, env: Env, prev_free: int | None, now: float) -> tuple[list[str], list[str]]:
+def name_writer(snap: load.Snapshot, conf: dict, env: Env, prev_free: int | None, now: float, dry: bool = False) -> tuple[list[str], list[str]]:
     """Step 5c. Returns (log lines, alert notes)."""
     if snap.disk_free_bytes is None or conf.get("disk_sweep") is False:
         return [], []
@@ -562,7 +584,8 @@ def name_writer(snap: load.Snapshot, conf: dict, env: Env, prev_free: int | None
         why = f"fell {load.gb(prev_free - snap.disk_free_bytes)} since the last tick" if fell else "under the critical line"
         line = f"disk {load.gb(snap.disk_free_bytes)} free ({why}); largest files changed in the last hour: " + \
             "; ".join(f"{storage.human(n)} {p.removeprefix('/private')}" for n, p in files)
-        storage._log("guard " + line)
+        if not dry:
+            storage._log("guard " + line)
         top = files[0]
         return [line], [f"largest recent write: {storage.human(top[0])} {top[1].removeprefix('/private')}"]
     except Exception as e:  # noqa: BLE001
@@ -604,7 +627,7 @@ def tick(conf: dict | None = None, env: Env | None = None, dry: bool = False) ->
     prev = load.read_records()[-1:] if not dry else []
     prev_free = prev[0]["disk_free_bytes"] if prev else None
     hung_lines, hung_notes = step_in(conf, env, now, dry=dry)
-    writer_lines, writer_notes = name_writer(snap, conf, env, prev_free, now)
+    writer_lines, writer_notes = name_writer(snap, conf, env, prev_free, now, dry=dry)
     res["lines"] += hung_lines + writer_lines
     if dry:
         res["lines"].append("dry run: nothing is recorded, written or stopped")

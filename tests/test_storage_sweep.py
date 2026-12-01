@@ -1192,3 +1192,28 @@ def test_the_same_app_cache_folder_by_two_names_counts_once(tmp_path):
     link.symlink_to(ship.parent / "update.7DPY08O")
     res = sw.app_caches(make_ctx(tmp_path))
     assert res.items == 1
+
+
+def test_a_trace_bundle_a_process_holds_open_is_never_removed(tmp_path):
+    root = tmp_path / "tmp"
+    bundle = root / "run1.trace"
+    (bundle / "Trace1").mkdir(parents=True)
+    (bundle / "Trace1" / "data").write_bytes(b"0" * 500)
+    age(bundle, 5 * H)
+    runner = lsof_tools(open_for=bundle)
+    assert sw.instruments_traces(make_ctx(tmp_path, runner=runner, procs=["/bin/zsh"])).items == 0 and bundle.exists()
+
+
+def test_the_instruments_app_counts_as_a_trace_writer_in_any_case(tmp_path):
+    root = tmp_path / "tmp"
+    f = ktrace(root, seconds=3 * H)
+    app = "/Applications/Xcode.app/Contents/Applications/Instruments.app/Contents/MacOS/Instruments"
+    runner = lsof_tools(open_for=f)
+    assert sw.instruments_traces(make_ctx(tmp_path, runner=runner, procs=[app])).items == 0 and f.exists()
+    hub = ["/Applications/Xcode.app/Contents/SharedFrameworks/DTServiceHub"]
+    assert sw.instruments_traces(make_ctx(tmp_path, runner=runner, procs=hub)).items == 0 and f.exists()
+    bundle = tmp_path / "tmp2" / "run2.trace"
+    bundle.mkdir(parents=True)
+    (bundle / "d").write_bytes(b"0")
+    age(bundle, 3 * H)
+    assert sw.instruments_traces(make_ctx(tmp_path, runner=lsof_tools(), procs=[app], tmp_roots=[bundle.parent])).items == 0 and bundle.exists()

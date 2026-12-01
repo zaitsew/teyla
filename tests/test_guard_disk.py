@@ -271,3 +271,45 @@ def test_the_walk_is_bounded_in_time_and_skips_what_it_cannot_read(tmp_path):
     now = Clock()()
     assert guard.recent_big_files([root], now, budget_s=5, clock=lambda: next(ticks)) == []
     assert guard.recent_big_files([tmp_path / "missing", root], now)[0][0] == 10
+
+
+# --- review fixes ---------------------------------------------------------------------------------------------
+
+def test_a_reused_pid_between_the_scan_and_the_signal_is_not_killed(sweeps, monkeypatch):
+    m, xc, hub = hung_machine()
+    # After the scan, both pids belong to new, unrelated processes started a moment ago.
+    m.lookup_patch[xc] = {"command": "/usr/bin/vim notes.txt", "start": m.clock.t - 30}
+    m.lookup_patch[hub] = {"start": m.clock.t - 30}          # same name, other start time
+    res = run_tick(m, monkeypatch)
+    assert m.signals == []
+    assert sum("no longer the" in l for l in res["lines"]) == 2
+
+
+def test_a_reused_pid_with_a_matching_start_but_another_command_is_not_killed(sweeps, monkeypatch):
+    m, xc, hub = hung_machine()
+    m.lookup_patch[xc] = {"command": "/usr/bin/vim notes.txt"}
+    run_tick(m, monkeypatch)
+    assert (xc, 15) not in m.signals and (hub, 15) in m.signals
+
+
+def test_dry_naming_the_writer_writes_no_log(sweeps, monkeypatch, tmp_path):
+    root = tmp_path / "scratch"
+    root.mkdir()
+    big(root, "x.bin", 5000)
+    res = run_tick(Machine(Clock()), monkeypatch, free_gb=3, roots=[root], dry=True)
+    assert any("largest files" in l for l in res["lines"])
+    assert "largest files" not in (tmp_path / "storage.log").read_text() if (tmp_path / "storage.log").exists() else True
+
+
+def test_the_walk_deadline_is_checked_per_file(tmp_path):
+    root = tmp_path / "scratch"
+    root.mkdir()
+    for i in range(50):
+        big(root, f"f{i}.bin", 10 + i)
+    calls = []
+
+    def clock():
+        calls.append(1)
+        return len(calls)          # one unit per check
+    found = guard.recent_big_files([root], Clock()(), budget_s=10, clock=clock)
+    assert len(calls) <= 14 and len(found) <= 5
