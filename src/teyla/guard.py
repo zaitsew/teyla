@@ -55,6 +55,12 @@
    sweep (which removes the `instruments*.ktrace` files, 44 GB in the incident of 2026-12-01) and adds the
    line to the alert file while it is written. `--dry` only says what it would stop.
 
+   Second half: a DTServiceHub with no xctrace or Instruments process left (case-insensitive), run for 10
+   minutes, holding an open `instruments*.ktrace` in the temp roots (`lsof -p`), and either 1 GB of them open
+   or the disk under `sweep_urgent_free_gb`, is an orphan: the same stop, log line (pid, elapsed time, open
+   files and bytes), notification, alert note and temp sweep. A hub with no open ktrace (Xcode debugging) is
+   never touched; the sweep skips open files, so an orphan hub's files stayed otherwise.
+
 5c. Name the writer. Under `sweep_critical_free_gb` free, or after a fall of 5 GB since the previous tick's
    row, the tick logs the 5 largest files changed in the last 60 minutes in $TMPDIR and /tmp (a bounded,
    time-limited walk) and puts the largest in the alert file.
@@ -487,7 +493,60 @@ def _same_process(row: dict, now: float, etime_s: int | None, match: re.Pattern,
     return bool(match.search(row["command"]))
 
 
-def step_in(conf: dict, env: Env, now: float, dry: bool = False) -> tuple[list[str], list[str]]:
+# An Instruments helper that outlived every process that could be driving it (step 5b, second half).
+HUB_NAME = "DTServiceHub"
+HUB_MATCH = re.compile(r"(^|/)DTServiceHub(\s|$)")
+HUB_OWNER = re.compile(r"(^|/)(xctrace|instruments)(\s|$)", re.I)   # xctrace, the instruments CLI, Instruments.app
+HUB_MIN_S = 600
+HUB_MIN_BYTES = load.GIB
+KTRACE = "instruments*.ktrace"
+
+
+def open_ktraces(env: Env, pid: int) -> list[tuple[str, int]] | None:
+    """[(path, bytes)] of the `instruments*.ktrace` files under the temp roots that `pid` holds open
+    (`lsof -Fn -p`). None when lsof cannot answer: unknown, and nothing is stopped on it."""
+    import fnmatch
+    rc, out = env.run(["lsof", "-Fn", "-p", str(pid)], 60)
+    if rc not in (0, 1):
+        return None
+    roots = [pathlib.Path(os.path.realpath(r)) for r in env.tmp_roots()]
+    found, seen = [], set()
+    for line in out.splitlines():
+        if not line.startswith("n/"):
+            continue
+        path = os.path.realpath(line[1:])
+        if path in seen or not fnmatch.fnmatch(os.path.basename(path), KTRACE):
+            continue
+        if not any(pathlib.Path(path).is_relative_to(r) for r in roots):
+            continue
+        seen.add(path)
+        try:
+            found.append((path, os.stat(path).st_size))
+        except OSError:
+            continue
+    return found
+
+
+def orphan_hubs(procs: list, env: Env, free_bytes: int | None, urgent_bytes: float) -> list[dict]:
+    """[{pid, elapsed_s, files, bytes}] for each DTServiceHub that (a) has no xctrace or Instruments
+    process left, (b) holds an open instruments ktrace in the temp roots, (c) has run 10 minutes and
+    (d) has 1 GB of them open or the disk is under the urgent line. (b) keeps out Xcode's own debugging hubs."""
+    if any(HUB_OWNER.search(r.command) for r in procs):
+        return []
+    out = []
+    for r in procs:
+        if r.prog != HUB_NAME or r.etime_s is None or r.etime_s < HUB_MIN_S:
+            continue
+        files = open_ktraces(env, r.pid)
+        if not files:
+            continue
+        total = sum(n for _, n in files)
+        if total >= HUB_MIN_BYTES or (free_bytes is not None and free_bytes < urgent_bytes):
+            out.append({"pid": r.pid, "elapsed_s": r.etime_s, "files": len(files), "bytes": total})
+    return out
+
+
+def step_in(conf: dict, env: Env, now: float, dry: bool = False, snap: load.Snapshot | None = None) -> tuple[list[str], list[str]]:
     """Step 5b. Returns (log lines, alert notes). Never raises: a failure is one line."""
     if conf.get("hung_tools") is False or env.platform != "darwin":
         return [], []
@@ -495,9 +554,39 @@ def step_in(conf: dict, env: Env, now: float, dry: bool = False) -> tuple[list[s
         rc, out = env.run(["ps", "-Ao", load.PS_FORMAT], 15)
         procs = load.parse_ps(out) if rc == 0 else []
         found = hung_tools(procs)
-        if not found:
+        from . import storage_sweep
+        urgent = storage_sweep.settings()["urgent_free_gb"] * load.GIB
+        hubs = orphan_hubs(procs, env, snap.disk_free_bytes if snap else None, urgent)
+        if not found and not hubs:
             return [], []
         lines, notes = [], []
+        stopped = False
+        for h in hubs:
+            label = (f"orphan {HUB_NAME} pid {h['pid']}: running {_span(h['elapsed_s'])}, no xctrace or Instruments alive, "
+                     f"{h['files']} open ktrace file(s), {load.gb(h['bytes'])}")
+            if dry:
+                lines.append(f"would stop {label}")
+                continue
+            row = storage_procs.lookup(env.ctx, h["pid"])
+            if row is None:
+                continue
+            if row["uid"] != env.ctx.uid or not _same_process(row, now, h["elapsed_s"], HUB_MATCH, None):
+                lines.append(f"skipped pid {h['pid']}: no longer the {HUB_NAME} process seen orphaned (pid reused?)")
+                continue
+            killed, problems = storage_procs.terminate(env.ctx, [row])
+            how = ", ".join(f"pid {r['pid']} {how}" for r, how in killed) or "nothing stopped"
+            lines.append(f"stopped {label} ({how})")
+            lines += problems
+            stopped = stopped or bool(killed)
+            storage._log(f"guard stopped orphan {HUB_NAME} pid {h['pid']} after {_span(h['elapsed_s'])}, "
+                         f"{h['files']} ktrace file(s) {load.gb(h['bytes'])}")
+            notes.append(f"stopped orphan {HUB_NAME} pid {h['pid']} writing {h['files']} ktrace file(s), {load.gb(h['bytes'])}")
+            if not config.safe_mode():
+                try:
+                    _notify(env, f"Stopped orphan {HUB_NAME} pid {h['pid']}: {load.gb(h['bytes'])} of ktrace files open",
+                            "Teyla: runaway process stopped")
+                except Exception:  # noqa: BLE001
+                    pass
         for h in found:
             label = (f"hung {h['tool']} pid {h['pid']}: running {_span(h['elapsed_s'])}, limit {_span(h['limit_s'])}, "
                      f"output {h['output']}")
@@ -513,6 +602,7 @@ def step_in(conf: dict, env: Env, now: float, dry: bool = False) -> tuple[list[s
                     lines.append(f"skipped pid {pid}: no longer the {ident or h['tool']} process seen hung (pid reused?)")
                     continue
                 rows.append(row)
+            stopped = True
             killed, problems = storage_procs.terminate(env.ctx, rows)
             how = ", ".join(f"pid {r['pid']} {how}" for r, how in killed) or "nothing stopped"
             lines.append(f"stopped {label} ({how})")
@@ -525,8 +615,7 @@ def step_in(conf: dict, env: Env, now: float, dry: bool = False) -> tuple[list[s
                                  f"{_span(h['limit_s'])} limit", "Teyla: runaway process stopped")
                 except Exception:  # noqa: BLE001
                     pass
-        if not dry:
-            from . import storage_sweep
+        if not dry and (stopped or found):
             res = storage_sweep.run(temp_only=True)
             storage_sweep.write_log(res["lines"])
             if not res.get("busy"):
@@ -626,7 +715,7 @@ def tick(conf: dict | None = None, env: Env | None = None, dry: bool = False) ->
     res.update(verdict=verdict, snapshot=snap, trend=trend)
     prev = load.read_records()[-1:] if not dry else []
     prev_free = prev[0]["disk_free_bytes"] if prev else None
-    hung_lines, hung_notes = step_in(conf, env, now, dry=dry)
+    hung_lines, hung_notes = step_in(conf, env, now, dry=dry, snap=snap)
     writer_lines, writer_notes = name_writer(snap, conf, env, prev_free, now, dry=dry)
     res["lines"] += hung_lines + writer_lines
     if dry:
