@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 0.65.1 — 2026-12-01
+
 - **Decisions no longer shows cards nobody asked.** The desktop app's own summary at the end of a session (`needs_action` or a `blocked` status) asks nothing in the chat; it is a status or a chore list, not a decision. `teyla asks` now closes such a card as kind `status` (note `auto: session status, not asked`), and the filtered line and JSON gain `statuses`. A session that asked a question in its wrap-up still makes a decision card. The open list went from 23 cards to 12 (11 status cards closed). `teyla asks --all` shows a closed card, and `teyla asks undo <id>` brings it back. `scoreboard` and `slots` no longer count `status` as waiting, and `teyla sessions tidy` no longer keeps a session open only for a status summary.
 
 ## 0.65.0 — 2026-11-30
