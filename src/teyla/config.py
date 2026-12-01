@@ -258,10 +258,12 @@ DEFAULTS = {
               "agent": False, "gradle_idle_min": 30, "alert": True,
               # Free disk on the home volume. APFS swap shares the container: a full disk leaves swap no
               # room, and the Mac hangs under memory pressure without writing a panic (2026-10-11).
-              # disk_sweep: under [storage] sweep_urgent_free_gb, `guard tick` runs the sweep itself (full every 6 h).
+              # disk_sweep: under [storage] sweep_urgent_free_gb, `guard tick` runs the sweep itself (full every 6 h, every 30 min under sweep_critical_free_gb).
               # disk_trend_min: WORSENING when the disk slope, projected this far ahead, crosses disk_crit_gb.
               # 30 min read normal build bursts (10-20 GB that come back) as a disk filling up (2026-11-17).
               "disk_warn_gb": 25, "disk_crit_gb": 8, "disk_trend_min": 15, "disk_sweep": True,
+              # hung_tools: `guard tick` stops an `xctrace record` that runs 10 min past its --time-limit, then sweeps its traces.
+              "hung_tools": True,
               # `storage apps`: quit listed apps nobody used for hours while memory is tight. off | dry | on.
               # Never turned on by a feature pack; the list is names, .app folder names or bundle ids.
               "apps_quit": "off", "apps_quit_list": [], "apps_quit_idle_h": 4, "apps_quit_every_min": 5},

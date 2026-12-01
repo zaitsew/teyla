@@ -44,6 +44,20 @@
    (6 h) the tick runs the full sweep instead: caches, Docker and DerivedData, whole caches under
    `sweep_critical_free_gb`. The temp sweep alone removed 0 B for a day while the disk sat between 3.6 and
    20 GB free; the full one then gave back 12 GB (2026-10-27). What it removed goes to the sweep log.
+   Under `sweep_critical_free_gb` (10) the full sweep is due again after `DISK_CRITICAL_SWEEP_EVERY_S`
+   (30 min), not 6 h: at 0.8 GB free only the temp sweep ran for 2 h (2026-12-01). A sweep line says
+   "removed X claimed, freed Y" when the two differ by more than 1 GB (APFS clones share blocks).
+
+5b. Runaway tools (`guard.hung_tools`, default true; one more `ps` per tick). A process in `HUNG_TOOLS`
+   (now `xctrace record --time-limit N`) that runs more than N + 10 min is hung: the tick stops it and its
+   DTServiceHub child (SIGTERM, 10 s, SIGKILL, with the pid/start-time re-check of `storage procs --kill`),
+   logs one line with pid, elapsed time, limit and the trace path, posts a notification, runs the temp
+   sweep (which removes the `instruments*.ktrace` files, 44 GB in the incident of 2026-12-01) and adds the
+   line to the alert file while it is written. `--dry` only says what it would stop.
+
+5c. Name the writer. Under `sweep_critical_free_gb` free, or after a fall of 5 GB since the previous tick's
+   row, the tick logs the 5 largest files changed in the last 60 minutes in $TMPDIR and /tmp (a bounded,
+   time-limited walk) and puts the largest in the alert file.
 
 6. Crash loops. A booted simulator whose SpringBoard crashed twice since its boot came up without its
    main display; each crash puts a "SpringBoard quit unexpectedly" dialog on the Mac (12 in six minutes
@@ -92,6 +106,8 @@ class Env:
     notify_run: Callable = storage_procs.run_command    # osascript
     quit_app: Callable = storage_apps.quit_bundle       # NSRunningApplication.terminate, by bundle id
     ctx: storage_procs.Ctx = dataclasses.field(default_factory=storage_procs.Ctx)   # the signalling of daemons
+    tmp_roots: Callable = lambda: _default_tmp_roots()   # where runaway files are looked for
+    walk_budget_s: float = 5.0
     now: Callable[[], float] = time.time
     platform: str = sys.platform
 
@@ -110,13 +126,13 @@ def _alert_state_path() -> pathlib.Path:
 _THRESHOLD = re.compile(r"\s*\((?:critical|warn) ≥ [^)]*\)$")
 
 
-def alert_text(snap: load.Snapshot, verdict: load.Verdict, since: float) -> str:
-    """The alert file: the one line a session reads, then the top apps by footprint."""
+def alert_text(snap: load.Snapshot, verdict: load.Verdict, since: float, notes: list[str] | None = None) -> str:
+    """The alert file: the one line a session reads, what the disk guard found (`notes`), then the top apps."""
     reasons = [_THRESHOLD.sub("", r) for r in verdict.reasons[:MAX_REASONS]]
     when = dt.datetime.fromtimestamp(since).strftime("%H:%M")
     first = (f"machine CRITICAL since {when} — " + "; ".join(reasons)
              + ". Do not start builds or boot simulators; run teyla load.")
-    lines = [first] + [f"  {name} {load.gb(rss)}" for name, rss in snap.procs.top[:3]]
+    lines = [first] + [f"  {n}" for n in notes or []] + [f"  {name} {load.gb(rss)}" for name, rss in snap.procs.top[:3]]
     return "\n".join(lines) + "\n"
 
 
@@ -170,7 +186,7 @@ def _alert_on(conf: dict) -> bool:
     return v if isinstance(v, bool) else True
 
 
-def update_alert(snap: load.Snapshot, verdict: load.Verdict, conf: dict, env: Env) -> list[str]:
+def update_alert(snap: load.Snapshot, verdict: load.Verdict, conf: dict, env: Env, notes: list[str] | None = None) -> list[str]:
     """Write, keep or remove the alert file, and post the notification on entering CRITICAL.
     Returns what it did, one line each."""
     path, did = alert_path(), []
@@ -190,7 +206,7 @@ def update_alert(snap: load.Snapshot, verdict: load.Verdict, conf: dict, env: En
         if entering:
             since = now
         ok = 0
-        _write_atomic(path, alert_text(snap, verdict, since))
+        _write_atomic(path, alert_text(snap, verdict, since, notes))
         did.append(f"alert {'written' if entering else 'kept'}: {path}")
         if entering and (notified is None or now - notified >= NOTIFY_EVERY_S):
             if env.platform == "darwin" and not config.safe_mode():
@@ -350,6 +366,11 @@ def reap(idle: list[dict], env: Env, dry: bool = False) -> list[str]:
 
 DISK_SWEEP_EVERY_S = 15 * 60
 DISK_FULL_SWEEP_EVERY_S = 6 * 3600
+DISK_CRITICAL_SWEEP_EVERY_S = 30 * 60   # the full sweep's cadence under sweep_critical_free_gb
+DROP_NAME_GB = 5                         # a fall this big between two ticks names the writer
+WRITER_WINDOW_S = 3600
+WRITER_TOP = 5
+WRITER_MAX_DEPTH = 4
 
 
 def _disk_sweep_stamp(full: bool = False) -> pathlib.Path:
@@ -376,7 +397,8 @@ def disk_sweep(snap: load.Snapshot, conf: dict, now: float, dry: bool = False) -
     if snap.disk_free_bytes >= urgent * load.GIB:
         return []
     stamp, full_stamp = _disk_sweep_stamp(), _disk_sweep_stamp(full=True)
-    full = _due(full_stamp, now, DISK_FULL_SWEEP_EVERY_S)
+    critical = snap.disk_free_bytes < storage_sweep.settings()["critical_free_gb"] * load.GIB
+    full = _due(full_stamp, now, DISK_CRITICAL_SWEEP_EVERY_S if critical else DISK_FULL_SWEEP_EVERY_S)
     if not full and not _due(stamp, now, DISK_SWEEP_EVERY_S):
         return []
     kind = "full" if full else "temp"
@@ -391,7 +413,160 @@ def disk_sweep(snap: load.Snapshot, conf: dict, now: float, dry: bool = False) -
         return [head + "a sweep is already running"]   # a full one is tried again in 15 minutes
     if full:
         full_stamp.write_text(f"{now}\n")
-    return [head + f"{kind} sweep removed {load.gb(res['total'])}, {load.gb(res['free_after'])} free now"]
+    removed = (f"{load.gb(res['total'])} claimed, freed {load.gb(res['freed'])}"
+               if storage_sweep.inflated(res["total"], res.get("freed", res["total"])) else load.gb(res["total"]))
+    return [head + f"{kind} sweep removed {removed}, {load.gb(res['free_after'])} free now"]
+
+
+# --- runaway tools and the disk writer ------------------------------------------------------------------------
+
+_UNIT_S = {"ms": 0.001, "s": 1.0, "m": 60.0, "h": 3600.0}
+
+
+def _xctrace_limit(command: str) -> float | None:
+    """`--time-limit 9s` / `--time-limit=2m` / `500ms` in seconds. A bare number has no unit the guard can
+    trust: None (never judged hung)."""
+    m = re.search(r"--time-limit[ =](\d+(?:\.\d+)?)(ms|s|m|h)\b", command)
+    return float(m.group(1)) * _UNIT_S[m.group(2)] if m else None
+
+
+@dataclasses.dataclass(frozen=True)
+class HungTool:
+    name: str
+    match: re.Pattern            # the command line of the tool
+    limit_s: Callable            # command -> the tool's own time limit in seconds, or None
+    grace_s: float               # hung once elapsed > limit + grace
+    children: tuple = ()         # program names stopped with it when they are its children
+    output: re.Pattern | None = None   # group 1 = the file or folder it writes
+
+
+# A tool that has a time limit of its own and can outlive it. Add a row to watch another one.
+HUNG_TOOLS = (
+    HungTool("xctrace", re.compile(r"(^|/)xctrace\s+record\b"), _xctrace_limit, 600, ("DTServiceHub",),
+             re.compile(r"--output[ =](\"[^\"]*\"|\S+)")),
+)
+
+
+def hung_tools(procs: list, tools: tuple = HUNG_TOOLS) -> list[dict]:
+    """[{tool, pid, elapsed_s, limit_s, output, children: [pid]}] for the rows (`load.Row`) past limit + grace."""
+    out = []
+    for r in procs:
+        for t in tools:
+            if not t.match.search(r.command) or r.etime_s is None:
+                continue
+            limit = t.limit_s(r.command)
+            if limit is None or r.etime_s <= limit + t.grace_s:
+                continue
+            m = t.output.search(r.command) if t.output else None
+            kids = [c.pid for c in procs if c.ppid == r.pid and any(c.command.split(" ", 1)[0].endswith(n) for n in t.children)]
+            out.append({"tool": t.name, "pid": r.pid, "elapsed_s": r.etime_s, "limit_s": limit,
+                        "output": m.group(1).strip('"') if m else "?", "children": kids})
+    return out
+
+
+def _span(seconds: float) -> str:
+    m = int(seconds // 60)
+    return f"{m // 60}h{m % 60:02d}m" if m >= 60 else f"{m}m{int(seconds % 60):02d}s"
+
+
+def _default_tmp_roots() -> list:
+    from . import storage_sweep
+    return storage_sweep.default_tmp_roots()
+
+
+def step_in(conf: dict, env: Env, now: float, dry: bool = False) -> tuple[list[str], list[str]]:
+    """Step 5b. Returns (log lines, alert notes). Never raises: a failure is one line."""
+    if conf.get("hung_tools") is False or env.platform != "darwin":
+        return [], []
+    try:
+        rc, out = env.run(["ps", "-Ao", load.PS_FORMAT], 15)
+        procs = load.parse_ps(out) if rc == 0 else []
+        found = hung_tools(procs)
+        if not found:
+            return [], []
+        lines, notes = [], []
+        for h in found:
+            label = (f"hung {h['tool']} pid {h['pid']}: running {_span(h['elapsed_s'])}, limit {_span(h['limit_s'])}, "
+                     f"output {h['output']}")
+            if dry:
+                lines.append(f"would stop {label}")
+                continue
+            rows = [r for r in (storage_procs.lookup(env.ctx, pid) for pid in [h["pid"], *h["children"]])
+                    if r is not None and r["uid"] == env.ctx.uid]
+            killed, problems = storage_procs.terminate(env.ctx, rows)
+            how = ", ".join(f"pid {r['pid']} {how}" for r, how in killed) or "nothing stopped"
+            lines.append(f"stopped {label} ({how})")
+            lines += problems
+            storage._log(f"guard stopped {h['tool']} pid {h['pid']} after {_span(h['elapsed_s'])}, output {h['output']}")
+            notes.append(f"stopped hung {h['tool']} pid {h['pid']} after {_span(h['elapsed_s'])} (limit {_span(h['limit_s'])}), output {h['output']}")
+            if not config.safe_mode():
+                try:
+                    _notify(env, f"Stopped hung {h['tool']} pid {h['pid']}: {_span(h['elapsed_s'])} past a "
+                                 f"{_span(h['limit_s'])} limit", "Teyla: runaway process stopped")
+                except Exception:  # noqa: BLE001
+                    pass
+        if not dry:
+            from . import storage_sweep
+            res = storage_sweep.run(temp_only=True)
+            storage_sweep.write_log(res["lines"])
+            if not res.get("busy"):
+                lines.append(f"temp sweep after the stop removed {load.gb(res['total'])}, {load.gb(res['free_after'])} free now")
+        return lines, notes
+    except Exception as e:  # noqa: BLE001
+        return [f"hung tools: {type(e).__name__}: {e}"], []
+
+
+def recent_big_files(roots: list, now: float, budget_s: float = 5.0, window_s: float = WRITER_WINDOW_S,
+                     top: int = WRITER_TOP, clock: Callable = time.monotonic) -> list[tuple[int, str]]:
+    """The `top` largest files changed within `window_s` under the roots: [(bytes, path)]. The walk stops
+    at `budget_s`, goes `WRITER_MAX_DEPTH` deep and skips what it cannot read."""
+    stop = clock() + budget_s
+    found: list[tuple[int, str]] = []
+    seen = set()
+    for root in roots:
+        real = os.path.realpath(root)
+        if real in seen:
+            continue
+        seen.add(real)
+        base = real.count(os.sep)
+        for dirpath, dirnames, filenames in os.walk(real, onerror=lambda e: None):
+            if clock() > stop:
+                break
+            if dirpath.count(os.sep) - base >= WRITER_MAX_DEPTH:
+                dirnames[:] = []
+            for n in filenames:
+                p = os.path.join(dirpath, n)
+                try:
+                    st = os.lstat(p)
+                except OSError:
+                    continue
+                if now - st.st_mtime <= window_s and st.st_size > 0:
+                    found.append((st.st_size, p))
+    found.sort(reverse=True)
+    return found[:top]
+
+
+def name_writer(snap: load.Snapshot, conf: dict, env: Env, prev_free: int | None, now: float) -> tuple[list[str], list[str]]:
+    """Step 5c. Returns (log lines, alert notes)."""
+    if snap.disk_free_bytes is None or conf.get("disk_sweep") is False:
+        return [], []
+    try:
+        from . import storage_sweep
+        crit = storage_sweep.settings()["critical_free_gb"] * load.GIB
+        fell = prev_free is not None and prev_free - snap.disk_free_bytes >= DROP_NAME_GB * load.GIB
+        if snap.disk_free_bytes >= crit and not fell:
+            return [], []
+        files = recent_big_files(env.tmp_roots(), now, env.walk_budget_s)
+        if not files:
+            return [f"disk {load.gb(snap.disk_free_bytes)} free: no file changed in the last hour in the temp folders"], []
+        why = f"fell {load.gb(prev_free - snap.disk_free_bytes)} since the last tick" if fell else "under the critical line"
+        line = f"disk {load.gb(snap.disk_free_bytes)} free ({why}); largest files changed in the last hour: " + \
+            "; ".join(f"{storage.human(n)} {p.removeprefix('/private')}" for n, p in files)
+        storage._log("guard " + line)
+        top = files[0]
+        return [line], [f"largest recent write: {storage.human(top[0])} {top[1].removeprefix('/private')}"]
+    except Exception as e:  # noqa: BLE001
+        return [f"disk writer: {type(e).__name__}: {e}"], []
 
 
 # --- idle apps ----------------------------------------------------------------------------------------------
@@ -426,12 +601,17 @@ def tick(conf: dict | None = None, env: Env | None = None, dry: bool = False) ->
     trend = load.current_trend(snap, conf)
     verdict = load.assess(snap, conf, trend)
     res.update(verdict=verdict, snapshot=snap, trend=trend)
+    prev = load.read_records()[-1:] if not dry else []
+    prev_free = prev[0]["disk_free_bytes"] if prev else None
+    hung_lines, hung_notes = step_in(conf, env, now, dry=dry)
+    writer_lines, writer_notes = name_writer(snap, conf, env, prev_free, now)
+    res["lines"] += hung_lines + writer_lines
     if dry:
         res["lines"].append("dry run: nothing is recorded, written or stopped")
     else:
         load.record(snap, verdict)
         load.record_threads(snap, verdict, env.run)
-        res["lines"] += update_alert(snap, verdict, conf, env)
+        res["lines"] += update_alert(snap, verdict, conf, env, hung_notes + writer_notes)
     found, new = load.report_bypassed(snap, verdict.level, log=not dry)
     res["bypassed"] = found
     if new:
