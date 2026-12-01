@@ -313,3 +313,136 @@ def test_the_walk_deadline_is_checked_per_file(tmp_path):
         return len(calls)          # one unit per check
     found = guard.recent_big_files([root], Clock()(), budget_s=10, clock=clock)
     assert len(calls) <= 14 and len(found) <= 5
+
+
+# --- an orphan DTServiceHub (follow-up to 2026-12-01) --------------------------------------------------------
+
+HUB = "/Applications/Xcode.app/Contents/SharedFrameworks/DTServiceHub"
+
+
+def hub_run(m, lsof_out):
+    """The machine's `ps` and the fake lsof: `lsof_out` maps a pid to the file names it holds open."""
+    def run(cmd, timeout=60):
+        if cmd[0] == "lsof":
+            pid = int(cmd[-1])
+            return (0, "".join(f"p{pid}\nn{n}\n" for n in lsof_out[pid])) if pid in lsof_out else (1, "")
+        return m.run(cmd, timeout)
+    return run
+
+
+def hub_tick(m, monkeypatch, tmp_path, held, free_gb=40, dry=False, size=2 * GIB // 1000):
+    """One tick; `held` is {pid: [ktrace names]} created under tmp_path/T with `size` bytes each."""
+    root = tmp_path / "T"
+    root.mkdir(exist_ok=True)
+    files = {}
+    for pid, names in held.items():
+        files[pid] = []
+        for n in names:
+            f = root / n
+            with f.open("wb") as fh:
+                fh.truncate(size)   # sparse: the size is apparent, no disk is used
+            files[pid].append(str(f))
+    monkeypatch.setattr(load, "disk_free", lambda: int(free_gb * GIB))
+    env = m.env("darwin")
+    env.run = hub_run(m, files)
+    env.tmp_roots = lambda: [root]
+    return guard.tick(conf(), env, dry=dry)
+
+
+def hub_machine(started_s_ago=3600, with_xctrace=False, command_for_xc=XCTRACE):
+    m = Machine(Clock())
+    hub = m.add(400, HUB, started_s_ago=started_s_ago, ppid=1)
+    if with_xctrace:
+        m.add(300, command_for_xc, started_s_ago=60, ppid=1)
+    return m, hub
+
+
+def test_an_orphan_hub_holding_a_big_ktrace_is_stopped_and_swept(sweeps, monkeypatch, tmp_path):
+    m, hub = hub_machine()
+    res = hub_tick(m, monkeypatch, tmp_path, {hub: ["instrumentsAb.ktrace", "instrumentsCd.ktrace"]}, size=GIB)
+    assert {p for p, _ in m.signals} == {hub}
+    line = [l for l in res["lines"] if "orphan DTServiceHub" in l][0]
+    assert f"pid {hub}" in line and "1h00m" in line and "2 open ktrace" in line and "2.0 GB" in line
+    assert sweeps == [True] and len(m.notes) == 1
+
+
+@pytest.mark.parametrize("command", [XCTRACE, "/usr/bin/xctrace record --launch x",
+                                     "/Applications/Xcode.app/Contents/Applications/Instruments.app/Contents/MacOS/Instruments",
+                                     "/usr/bin/instruments -t Time"])
+def test_a_hub_with_xctrace_or_instruments_alive_is_left_alone(sweeps, monkeypatch, tmp_path, command):
+    m, hub = hub_machine(with_xctrace=True, command_for_xc=command)
+    hub_tick(m, monkeypatch, tmp_path, {hub: ["instrumentsAb.ktrace"]}, size=GIB * 2, free_gb=3)
+    assert m.signals == [] and sweeps in ([], [False]) and (hub, 15) not in m.signals
+
+
+def test_a_hub_with_no_open_ktrace_is_xcode_debugging_and_left_alone(sweeps, monkeypatch, tmp_path):
+    m, hub = hub_machine()
+    hub_tick(m, monkeypatch, tmp_path, {hub: ["notes.log"]}, size=GIB * 2, free_gb=3)
+    hub_tick(m, monkeypatch, tmp_path, {}, free_gb=3)
+    assert m.signals == []
+
+
+def test_a_ktrace_outside_the_temp_roots_does_not_count(sweeps, monkeypatch, tmp_path):
+    m, hub = hub_machine()
+    elsewhere = tmp_path / "elsewhere" / "instrumentsZz.ktrace"
+    elsewhere.parent.mkdir()
+    elsewhere.write_bytes(b"0" * 10)
+    monkeypatch.setattr(load, "disk_free", lambda: 3 * GIB)
+    env = m.env("darwin")
+    env.run = hub_run(m, {hub: [str(elsewhere)]})
+    env.tmp_roots = lambda: [tmp_path / "T"]
+    guard.tick(conf(), env)
+    assert m.signals == []
+
+
+@pytest.mark.parametrize("age_s,size,free_gb", [
+    (5 * 60, GIB, 40),          # young
+    (3600, 1000, 40),           # small, plenty of room
+])
+def test_a_young_or_small_hub_above_the_disk_line_is_left_alone(sweeps, monkeypatch, tmp_path, age_s, size, free_gb):
+    m, hub = hub_machine(started_s_ago=age_s)
+    hub_tick(m, monkeypatch, tmp_path, {hub: ["instrumentsAb.ktrace"]}, size=size, free_gb=free_gb)
+    assert m.signals == []
+
+
+def test_a_small_hub_is_stopped_when_the_disk_is_under_the_urgent_line(sweeps, monkeypatch, tmp_path):
+    m, hub = hub_machine()
+    hub_tick(m, monkeypatch, tmp_path, {hub: ["instrumentsAb.ktrace"]}, size=1000, free_gb=15)
+    assert {p for p, _ in m.signals} == {hub}
+
+
+def test_a_young_hub_is_left_alone_even_on_a_full_disk(sweeps, monkeypatch, tmp_path):
+    m, hub = hub_machine(started_s_ago=5 * 60)
+    hub_tick(m, monkeypatch, tmp_path, {hub: ["instrumentsAb.ktrace"]}, size=GIB, free_gb=1)
+    assert m.signals == []
+
+
+def test_a_reused_hub_pid_is_not_killed(sweeps, monkeypatch, tmp_path):
+    m, hub = hub_machine()
+    m.lookup_patch[hub] = {"command": "/usr/bin/vim notes.txt", "start": m.clock.t - 20}
+    res = hub_tick(m, monkeypatch, tmp_path, {hub: ["instrumentsAb.ktrace"]}, size=GIB)
+    assert m.signals == [] and any("pid reused" in l for l in res["lines"])
+
+
+def test_a_hub_that_ignores_sigterm_gets_sigkill(sweeps, monkeypatch, tmp_path):
+    m, hub = hub_machine()
+    m.kill = lambda pid, sig: m.signals.append((pid, sig)) or (m.procs.pop(pid, None) if sig == 9 else None)
+    hub_tick(m, monkeypatch, tmp_path, {hub: ["instrumentsAb.ktrace"]}, size=GIB)
+    assert (hub, 15) in m.signals and (hub, 9) in m.signals
+
+
+def test_dry_and_the_switch_leave_an_orphan_hub_alone(sweeps, monkeypatch, tmp_path):
+    m, hub = hub_machine()
+    res = hub_tick(m, monkeypatch, tmp_path, {hub: ["instrumentsAb.ktrace"]}, size=GIB, dry=True)
+    assert any("would stop orphan DTServiceHub" in l for l in res["lines"]) and m.signals == [] and sweeps == []
+    monkeypatch.setattr(load, "disk_free", lambda: 3 * GIB)
+    env = m.env("darwin")
+    env.tmp_roots = lambda: [tmp_path / "T"]
+    guard.tick(conf(hung_tools=False), env)
+    assert m.signals == []
+
+
+def test_an_orphan_hub_goes_into_the_alert_while_it_is_written(sweeps, monkeypatch, tmp_path):
+    m, hub = hub_machine()
+    hub_tick(m, monkeypatch, tmp_path, {hub: ["instrumentsAb.ktrace"]}, size=GIB, free_gb=3)
+    assert f"stopped orphan DTServiceHub pid {hub}" in guard.alert_path().read_text()
