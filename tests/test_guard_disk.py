@@ -339,7 +339,8 @@ def hub_tick(m, monkeypatch, tmp_path, held, free_gb=40, dry=False, size=2 * GIB
         files[pid] = []
         for n in names:
             f = root / n
-            f.write_bytes(b"0" * size)
+            with f.open("wb") as fh:
+                fh.truncate(size)   # sparse: the size is apparent, no disk is used
             files[pid].append(str(f))
     monkeypatch.setattr(load, "disk_free", lambda: int(free_gb * GIB))
     env = m.env("darwin")
