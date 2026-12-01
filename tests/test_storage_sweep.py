@@ -996,7 +996,7 @@ def test_temp_mode_runs_only_the_temp_categories_and_is_silent_when_idle(tmp_pat
     runner = Runner(tools={"uv"})
     ctx = make_ctx(tmp_path, runner=runner)
     rep = sw.run(temp_only=True, ctx=ctx)
-    assert [c["name"] for c in rep["categories"]] == ["temp dirs", "temp builds", "release leftovers"]
+    assert [c["name"] for c in rep["categories"]] == ["temp dirs", "temp builds", "instruments traces", "release leftovers"]
     assert rep["lines"] == [] and runner.calls == []
 
 
@@ -1097,3 +1097,123 @@ def test_the_storage_report_lists_sweepable_bytes_and_booted_simulators(tmp_path
     assert "simulator(s) booted" not in text, "the plain RAM line is replaced by the section"
     plain = storage.render(rep, [], ["Phone"], [])
     assert "sweepable" not in plain and "1 simulator(s) booted" in plain
+
+
+# --- instruments traces (2026-12-01) ------------------------------------------------------------
+
+def ktrace(root, name="instrumentsAb12Cd.ktrace", seconds=60, size=700):
+    root.mkdir(parents=True, exist_ok=True)
+    f = root / name
+    f.write_bytes(b"0" * size)
+    age(f, seconds)
+    return f
+
+
+def test_a_ktrace_nothing_holds_open_goes_even_when_fresh(tmp_path):
+    root = tmp_path / "tmp"
+    f = ktrace(root, seconds=10)
+    other = ktrace(root, "notes.ktrace", seconds=10)
+    res = sw.instruments_traces(make_ctx(tmp_path, runner=lsof_tools()))
+    assert not f.exists() and other.exists() and res.items == 1 and res.bytes == 700
+    assert "Instruments trace" in res.lines[0]
+
+
+def test_a_ktrace_a_live_xctrace_holds_stays_even_when_old(tmp_path):
+    root = tmp_path / "tmp"
+    f = ktrace(root, seconds=3 * H)
+    ctx = make_ctx(tmp_path, runner=lsof_tools(open_for=f), procs=["/usr/bin/xctrace record --time-limit 9s"])
+    assert sw.instruments_traces(ctx).items == 0 and f.exists()
+    ctx = make_ctx(tmp_path, runner=lsof_tools(open_for=f), procs=None)   # unknown process list
+    assert sw.instruments_traces(ctx).items == 0 and f.exists()
+    age(f, 60)
+    ctx = make_ctx(tmp_path, runner=Runner(), procs=[])   # no lsof: unknown means open, and it is fresh
+    assert sw.instruments_traces(ctx).items == 0 and f.exists()
+
+
+def test_an_open_ktrace_with_no_instruments_process_goes_only_after_30_minutes(tmp_path):
+    root = tmp_path / "tmp"
+    fresh = ktrace(root, "instrumentsFresh1.ktrace", seconds=5 * 60)
+    old = ktrace(root, "instrumentsOld001.ktrace", seconds=40 * 60)
+    runner = lsof_tools()
+    runner.run = lambda cmd, timeout=600: (0, "99\n")   # something holds every file
+    res = sw.instruments_traces(make_ctx(tmp_path, runner=runner, procs=["/bin/zsh"]))
+    assert fresh.exists() and not old.exists() and res.items == 1
+
+
+def test_an_orphan_trace_bundle_needs_30_idle_minutes_and_no_xctrace(tmp_path):
+    root = tmp_path / "tmp"
+    bundle = root / "run1.trace"
+    (bundle / "Trace1").mkdir(parents=True)
+    (bundle / "Trace1" / "data").write_bytes(b"0" * 500)
+    age(bundle, 5 * 60)
+    assert sw.instruments_traces(make_ctx(tmp_path, runner=lsof_tools())).items == 0 and bundle.exists()
+    age(bundle, 2 * H)
+    assert sw.instruments_traces(make_ctx(tmp_path, runner=lsof_tools(), procs=["xctrace record"])).items == 0
+    assert sw.instruments_traces(make_ctx(tmp_path, runner=lsof_tools())).items == 1 and not bundle.exists()
+
+
+def test_the_same_root_twice_counts_a_ktrace_once_and_dry_removes_nothing(tmp_path):
+    root = tmp_path / "tmp"
+    f = ktrace(root)
+    res = sw.instruments_traces(make_ctx(tmp_path, dry=True, runner=lsof_tools(), tmp_roots=[root, root]))
+    assert f.exists() and res.items == 1 and "would remove" in res.lines[0]
+
+
+def test_instruments_traces_are_in_the_temp_sweep():
+    assert [c for c in sw.CATEGORIES if c[0] == "instruments traces"][0][2] is True
+
+
+# --- accounting ---------------------------------------------------------------------------------------
+
+def run_with(tmp_path, monkeypatch, claimed, free_before, free_after):
+    monkeypatch.setattr(sw, "CATEGORIES", (("fake", lambda ctx: sw.Result("fake", bytes=claimed, items=1), False),))
+    monkeypatch.setattr(storage, "state_dir", lambda *a: tmp_path / "state" / "sweep.lock")
+    monkeypatch.setattr(storage, "disk", lambda *a: {"free": free_after})
+    return sw.run(ctx=make_ctx(tmp_path, free=free_before))
+
+
+def test_done_line_reports_claimed_and_freed_when_they_differ_by_more_than_1_gb(tmp_path, monkeypatch):
+    res = run_with(tmp_path, monkeypatch, 46 * GIB, 20 * GIB, 23 * GIB)
+    done = [l for l in res["lines"] if l.startswith("done:")][0]
+    assert "removed 46.0G claimed, freed 3.0G" in done and res["freed"] == 3 * GIB
+
+
+def test_done_line_stays_short_when_the_numbers_agree(tmp_path, monkeypatch):
+    res = run_with(tmp_path, monkeypatch, 3 * GIB, 20 * GIB, 23 * GIB)
+    done = [l for l in res["lines"] if l.startswith("done:")][0]
+    assert "claimed" not in done and done.startswith("done: removed 3.0G;")
+    res = run_with(tmp_path, monkeypatch, 3 * GIB + GIB // 2, 20 * GIB, 23 * GIB)   # 0.5 GB apart
+    assert "claimed" not in [l for l in res["lines"] if l.startswith("done:")][0]
+
+
+def test_the_same_app_cache_folder_by_two_names_counts_once(tmp_path):
+    ship = app_cache(tmp_path, "com.example.app.ShipIt/update.7DPY08O")
+    link = tmp_path / "home" / "Library" / "Caches" / "x-updater"
+    link.symlink_to(ship.parent / "update.7DPY08O")
+    res = sw.app_caches(make_ctx(tmp_path))
+    assert res.items == 1
+
+
+def test_a_trace_bundle_a_process_holds_open_is_never_removed(tmp_path):
+    root = tmp_path / "tmp"
+    bundle = root / "run1.trace"
+    (bundle / "Trace1").mkdir(parents=True)
+    (bundle / "Trace1" / "data").write_bytes(b"0" * 500)
+    age(bundle, 5 * H)
+    runner = lsof_tools(open_for=bundle)
+    assert sw.instruments_traces(make_ctx(tmp_path, runner=runner, procs=["/bin/zsh"])).items == 0 and bundle.exists()
+
+
+def test_the_instruments_app_counts_as_a_trace_writer_in_any_case(tmp_path):
+    root = tmp_path / "tmp"
+    f = ktrace(root, seconds=3 * H)
+    app = "/Applications/Xcode.app/Contents/Applications/Instruments.app/Contents/MacOS/Instruments"
+    runner = lsof_tools(open_for=f)
+    assert sw.instruments_traces(make_ctx(tmp_path, runner=runner, procs=[app])).items == 0 and f.exists()
+    hub = ["/Applications/Xcode.app/Contents/SharedFrameworks/DTServiceHub"]
+    assert sw.instruments_traces(make_ctx(tmp_path, runner=runner, procs=hub)).items == 0 and f.exists()
+    bundle = tmp_path / "tmp2" / "run2.trace"
+    bundle.mkdir(parents=True)
+    (bundle / "d").write_bytes(b"0")
+    age(bundle, 3 * H)
+    assert sw.instruments_traces(make_ctx(tmp_path, runner=lsof_tools(), procs=[app], tmp_roots=[bundle.parent])).items == 0 and bundle.exists()
