@@ -455,7 +455,9 @@ final class AppModel {
     /// The products with a page, by name, for "Open <name>".
     private func commandEntries() -> [CommandEntry] {
         let products = (snapshot?.products ?? []).filter(\.hasPage).map { (id: $0.name, name: $0.name) }
-        return CommandBar.entries(products: products, report: tools.report, capabilities: capabilities)
+        var keywords: [String: [String]] = [:]
+        for product in snapshot?.portfolio?.products ?? [] { keywords[product.id] = ProductSearch.keywords(product) }
+        return CommandBar.entries(products: products, report: tools.report, capabilities: capabilities, productKeywords: keywords)
     }
 
     func openCommandBar() {

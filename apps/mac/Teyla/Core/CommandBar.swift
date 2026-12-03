@@ -28,8 +28,10 @@ struct CommandEntry: Identifiable, Equatable, Sendable {
 }
 
 enum CommandBar {
-    /// The entries for the current state. A product appears by name when it has a page to open.
-    static func entries(products: [(id: String, name: String)], report: AttentionReport?, capabilities: Capabilities) -> [CommandEntry] {
+    /// The entries for the current state. A product appears by name when it has a page to open; `productKeywords` (by id) adds
+    /// the words it is also found by, such as its repo, stage and platforms.
+    static func entries(products: [(id: String, name: String)], report: AttentionReport?, capabilities: Capabilities,
+                        productKeywords: [String: [String]] = [:]) -> [CommandEntry] {
         var out: [CommandEntry] = [
             CommandEntry(id: "go:home", title: "Go to Home", detail: "Core products and top decisions", symbol: "house", kind: .go(.home),
                          keywords: ["home", "core"]),
@@ -54,7 +56,7 @@ enum CommandBar {
         }
         for product in products where ProductCommands.isProductID(product.id) && !product.id.hasPrefix("(") {
             out.append(CommandEntry(id: "product:\(product.id)", title: "Open \(product.name)", detail: "Product page", symbol: "shippingbox",
-                                    kind: .go(.product(product.id)), keywords: [product.id]))
+                                    kind: .go(.product(product.id)), keywords: [product.id] + (productKeywords[product.id] ?? [])))
         }
         out.append(CommandEntry(id: "new-task", title: "New task", detail: "⌘N", symbol: "square.and.pencil", kind: .newTask, keywords: ["dispatch", "start"]))
         out.append(CommandEntry(id: "refresh", title: "Refresh", detail: "Read everything again", symbol: "arrow.clockwise", kind: .refresh, keywords: ["reload", "update"]))
