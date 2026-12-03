@@ -32,12 +32,13 @@ enum PhoneConsole {
 
     /// The rows of the More tab, in order.
     enum MoreItem: String, CaseIterable, Identifiable, Hashable, Sendable {
-        case money, operations, playbook, settings
+        case ask, money, operations, playbook, settings
 
         var id: String { rawValue }
 
         var title: String {
             switch self {
+            case .ask: return "Ask Teyla"
             case .money: return ConsoleText.money.title
             case .operations: return ConsoleText.operations.title
             case .playbook: return ConsoleText.playbook.title
@@ -47,6 +48,7 @@ enum PhoneConsole {
 
         var symbol: String {
             switch self {
+            case .ask: return "sparkles"
             case .money: return ConsoleText.money.symbol
             case .operations: return ConsoleText.operations.symbol
             case .playbook: return ConsoleText.playbook.symbol
@@ -232,8 +234,11 @@ enum PhoneConsole {
 
     /// The live figure under a row's name; "Not read yet" before the Mac sent the section.
     static func moreLine(_ item: MoreItem, console: ConsoleCompact?, status: String) -> String {
+        if item == .ask { return "Ask about your products and work" }
         guard let console else { return item == .settings ? status : "Not read yet" }
         switch item {
+        case .ask:
+            return "Ask about your products and work"
         case .money:
             guard let money = console.money.value else { return fallback(console.money) }
             return MoneyLogic.perMonth(money.monthlyUSD ?? money.headline?.number).map { "\($0) in subscriptions" } ?? "No subscription total"

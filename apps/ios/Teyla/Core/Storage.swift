@@ -65,6 +65,8 @@ struct PendingAction: Codable, Identifiable, Equatable, Sendable {
         var ok: Bool
         var via: String
         var detail: String
+        /// An Ask Teyla reply, read once by the sheet and then dismissed; nil for every other kind.
+        var answer: String?
     }
 
     /// The outbox entry id.

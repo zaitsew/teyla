@@ -26,13 +26,25 @@ teyla relay pair      # prints the pairing string (the same one again later): pa
 |---|---|---|
 | `state.teyla` | Mac | The signature, then the snapshot: open questions with Teyla's triage, the core products with their progress, questions Teyla closed, running sessions, tasks, finished work, today's spend, and the GTM Today card (`gtm`, from `teyla gtm today --json`) |
 | `outbox/taste/<uuid>/` | Phone | One signed like or dislike from the iPhone's share sheet: `taste.json`, `taste.sig` and an optional `image.jpg` (at most 5 MB). The Mac adds it to the taste corpus ([TASTE.md](TASTE.md#from-the-phone)); it is never run as a command |
-| `outbox/<id>.json` | Phone | One signed action: an answer, a correction to a running session, a new task for a product, closing a question Teyla suggests closing, reopening one that was closed, or logging one activity (+1) |
-| `sent/<id>.json` | Mac | The result of one action: `ok`, how it was delivered, a detail |
+| `outbox/<id>.json` | Phone | One signed action: an answer, a correction to a running session, a new task for a product, closing a question Teyla suggests closing, reopening one that was closed, logging one activity (+1), or a question for Ask Teyla |
+| `sent/<id>.json` | Mac | The result of one action: `ok`, how it was delivered, a detail, and for Ask Teyla the `answer` (up to 8,000 characters; the Mac's journal never keeps it, and the phone deletes the file after reading it) |
 
 The Mac runs `teyla relay sync` when `outbox/` changes and every 60 seconds. It delivers an action only when the signature is valid, the action is under 7 days old, and the question has not changed since you read it. Each action is delivered once. If the Mac stops in the middle of one, the phone shows "interrupted; check the session, then send again", and Teyla does not retry it.
 
 Closing and reopening run `teyla asks accept-close <id>` and `teyla asks undo <id>` on the Mac, one question at a time. They send no text to a session.
 Logging an activity runs `teyla growth log --kind <kind>` for one of eleven fixed kinds; the entry's text is the fixed `+1`.
+
+### Ask Teyla from the phone (`ask`)
+
+The iPhone has no `claude`, so its "Ask Teyla" sheet sends the question through the outbox. Trust note:
+
+- The entry is signed with the phone's relay key and checked like every other kind: shape, HMAC, journal, 7-day window. An unsigned or altered entry never reaches the model.
+- `target` is the fixed word `assistant`, `about` is the SHA-256 of the question, and `text` is JSON `{"question", "history"}`.
+- The Mac refuses, and does not trim, a question over 2,000 characters, a history over 10 turns or 12,000 characters, or a payload of another shape.
+- The text goes only into the model prompt: the Mac calls `ask.ask` in its own process, which runs `claude -p` with no tools, so the text is never part of a command line or a shell, and nothing in it can run.
+- Safe mode is not bypassed: `sync` does nothing in safe mode, and `ask.ask` refuses the model call there too.
+- The answer is written to `sent/<id>.json` for that one entry. A replayed entry is never asked twice. Errors (no `claude`, a timeout) come back as `ok: false` with one line.
+- A Mac that predates this kind answers "malformed entry", and the phone shows that line.
 
 An answer never goes to the clipboard. When only the Mac can deliver it, the phone shows "needs the Mac" and the question stays open.
 

@@ -33,6 +33,8 @@ final class AppModel {
     private(set) var hasKey: Bool
     /// Set when sending fails before anything reached the folder.
     var sendError: String?
+    /// The Ask Teyla sheet, opened from Home, Products or More. The chat lives here so it survives closing the sheet.
+    var assistantPresented = false
     /// Set when a pairing link cannot be used; shown once, then cleared.
     var pairingError: String?
     /// A key that arrived by link while another key is stored. It replaces the stored one only after the
@@ -433,6 +435,8 @@ final class AppModel {
             case .close, .reopen: return false
             // A "+1" reports on the Growth tab's activity card.
             case .activity: return false
+            // An Ask Teyla reply is read by its sheet and dismissed at once.
+            case .ask: return false
             }
         }
     }
@@ -455,9 +459,9 @@ final class AppModel {
             }
             record(entry, label: label)
             if isSample {
-                apply(SentResult(id: entry.id, ok: true, via: SampleData.via))
+                apply(SentResult(id: entry.id, ok: true, via: SampleData.via, answer: previewAnswer(kind, aboutText)))
             } else {
-                simulateReply(id: entry.id)
+                simulateReply(id: entry.id, answer: previewAnswer(kind, aboutText))
             }
             return true
         }
@@ -480,16 +484,17 @@ final class AppModel {
 
     private func record(_ entry: OutboxEntry, label: String) {
         var list = pending
+        // An Ask Teyla payload holds the chat: it is not kept on the phone.
         list.append(PendingAction(id: entry.id, kind: entry.kind, target: entry.target, label: label,
-                                  text: entry.text, created: Date(), outcome: nil))
+                                  text: entry.kind == .ask ? "" : entry.text, created: Date(), outcome: nil))
         setPending(list)
     }
 
     /// Fixture mode has no Mac: the reply comes back from here after a moment.
-    private func simulateReply(id: String) {
+    private func simulateReply(id: String, answer: String = "") {
         Task { [weak self] in
             try? await Task.sleep(for: .seconds(1.2))
-            self?.apply(SentResult(id: id, ok: true, via: "fixture"))
+            self?.apply(SentResult(id: id, ok: true, via: "fixture", answer: answer))
         }
     }
 
@@ -505,9 +510,35 @@ final class AppModel {
     private func apply(_ result: SentResult) {
         var list = pending
         guard let index = list.firstIndex(where: { $0.id == result.id }) else { return }
-        list[index].outcome = .init(ok: result.ok, via: result.via, detail: result.detail)
+        list[index].outcome = .init(ok: result.ok, via: result.via, detail: result.detail,
+                                    answer: result.answer.isEmpty ? nil : result.answer)
         setPending(list)
     }
+
+    // MARK: Ask Teyla
+
+    /// A preview (sample or fixture) calls no model; the sheet shows a labelled stand-in.
+    private func previewAnswer(_ kind: OutboxKind, _ question: String) -> String {
+        kind == .ask ? AssistantLogic.previewAnswer(for: question).answer : ""
+    }
+
+    /// Signs and writes one `ask` entry. Returns its id, or nil when it was not handed to the folder (`sendError` says why).
+    func sendAsk(question: String, history: [AssistantTurn]) async -> String? {
+        guard let text = try? PhoneAssistant.payload(question: question, history: history) else {
+            sendError = "That question cannot be sent."
+            return nil
+        }
+        guard await send(kind: .ask, target: PhoneAssistant.target, aboutText: question, label: "Ask Teyla", text: text) else { return nil }
+        return action(for: .ask, target: PhoneAssistant.target)?.id
+    }
+
+    /// The Mac's result for one entry, nil until `sent/<id>.json` has been read.
+    func outcome(of id: String) -> PendingAction.Outcome? {
+        pending.first { $0.id == id }?.outcome
+    }
+
+    /// True while a question waits for the Mac: the relay is then read every 3 s instead of every 15 s.
+    var hasWaitingAsk: Bool { pending.contains { $0.kind == .ask && $0.isWaiting } }
 
     /// Removes a shown result (or a stuck entry) from the phone.
     func dismiss(_ id: String) {

@@ -46,7 +46,8 @@ struct HomeView: View {
                 PortfolioDetailView(productID: route.id)
             }
             .toolbar {
-                ToolbarItem(placement: .topBarTrailing) {
+                ToolbarItemGroup(placement: .topBarTrailing) {
+                    AskTeylaButton()
                     Button { showNewTask = true } label: { Text("New task").fontWeight(.semibold) }
                         .disabled(model.snapshot == nil)
                 }

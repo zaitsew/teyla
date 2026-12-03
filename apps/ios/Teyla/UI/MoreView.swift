@@ -22,12 +22,22 @@ struct MoreView: View {
                 }
                 RowGroup {
                     ForEach(PhoneConsole.MoreItem.allCases) { item in
-                        NavigationLink(value: item) {
-                            RowCard(title: item.title, detail: line(item), wraps: true,
-                                    leading: { icon(item) },
-                                    trailing: { chevron })
+                        if item == .ask {
+                            // Ask Teyla is a sheet from the root, not a page of this stack.
+                            Button { model.assistantPresented = true } label: {
+                                RowCard(title: item.title, detail: line(item), wraps: true,
+                                        leading: { icon(item) },
+                                        trailing: { chevron })
+                            }
+                            .buttonStyle(.plain)
+                        } else {
+                            NavigationLink(value: item) {
+                                RowCard(title: item.title, detail: line(item), wraps: true,
+                                        leading: { icon(item) },
+                                        trailing: { chevron })
+                            }
+                            .buttonStyle(.plain)
                         }
-                        .buttonStyle(.plain)
                     }
                 }
             }
@@ -62,6 +72,7 @@ struct MoreView: View {
     @ViewBuilder
     private func destination(_ item: PhoneConsole.MoreItem) -> some View {
         switch item {
+        case .ask: EmptyView()
         case .money: MoneyScreen()
         case .operations: OperationsScreen()
         case .playbook: PlaybookScreen()

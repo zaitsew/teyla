@@ -29,6 +29,8 @@ enum RelayCrypto {
     static let stateDomain = "teyla-state-v1\n"
     static let outboxDomain = "teyla-outbox-v1"
     static let maxTextLength = 8000
+    /// An `ask` entry carries a question and a short chat history; the Mac checks the parts again.
+    static let maxAskTextLength = 16_000
 
     /// Lowercase hex HMAC-SHA256.
     static func hmacHex(key: Data, message: Data) -> String {
@@ -125,6 +127,9 @@ enum OutboxKind: String, Codable, Sendable, CaseIterable {
     /// One "+1" from the Growth tab (`teyla growth log --kind <target>` on the Mac). `target` is an activity kind from a fixed list,
     /// `text` is `+1`, and `about` hashes the kind. A Mac whose Teyla predates it answers "malformed entry".
     case activity
+    /// A question for Ask Teyla (`teyla ask` on the Mac, in-process). `target` is `assistant`, `about` hashes the question and
+    /// `text` is JSON `{"question", "history"}` (docs/RELAY.md). The reply's `answer` comes back in `sent/<id>.json`.
+    case ask
 }
 
 struct OutboxEntry: Codable, Equatable, Sendable {
@@ -137,6 +142,9 @@ struct OutboxEntry: Codable, Equatable, Sendable {
     var device: String
     var text: String
     var sig: String
+
+    /// The fixed `target` of an `ask` entry.
+    static let askTarget = "assistant"
 
     /// The fixed text of an `activity` entry.
     static let activityText = "+1"
@@ -167,7 +175,12 @@ struct OutboxEntry: Codable, Equatable, Sendable {
         guard OutboxEntry.isISOTime(created) else { throw RelayError.invalidField("created") }
         guard OutboxEntry.isDevice(device) else { throw RelayError.invalidField("device") }
         if text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { throw RelayError.textEmpty }
-        if text.unicodeScalars.count > RelayCrypto.maxTextLength { throw RelayError.textTooLong }
+        if kind == .ask {
+            guard target == OutboxEntry.askTarget else { throw RelayError.invalidField("target") }
+            if text.unicodeScalars.count > RelayCrypto.maxAskTextLength { throw RelayError.textTooLong }
+        } else if text.unicodeScalars.count > RelayCrypto.maxTextLength {
+            throw RelayError.textTooLong
+        }
     }
 
     /// Builds, validates and signs one entry. `aboutText` is the text the owner saw: the question,
@@ -257,13 +270,16 @@ struct SentResult: Decodable, Equatable, Sendable {
     var via: String
     var detail: String
     var doneAt: String
+    /// The reply to an `ask` entry; "" for every other kind.
+    var answer: String
 
     enum CodingKeys: String, CodingKey {
-        case id, ok, via, detail
+        case id, ok, via, detail, answer
         case doneAt = "done_at"
     }
 
-    init(id: String, ok: Bool, via: String = "", detail: String = "", doneAt: String = "") {
+    init(id: String, ok: Bool, via: String = "", detail: String = "", doneAt: String = "", answer: String = "") {
+        self.answer = answer
         self.id = id
         self.ok = ok
         self.via = via
@@ -278,5 +294,6 @@ struct SentResult: Decodable, Equatable, Sendable {
         via = c.lenient(.via, "")
         detail = c.lenient(.detail, "")
         doneAt = c.lenient(.doneAt, "")
+        answer = c.lenient(.answer, "")
     }
 }
