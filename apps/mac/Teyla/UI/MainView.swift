@@ -221,10 +221,13 @@ private struct SidebarView: View {
             }
         }
         .safeAreaInset(edge: .top, spacing: 0) {
-            HStack(spacing: Space.s) {
-                BrandMark()
-                Text("Teyla").font(Typo.cardTitle)
-                Spacer()
+            VStack(spacing: Space.s) {
+                HStack(spacing: Space.s) {
+                    BrandMark()
+                    Text("Teyla").font(Typo.cardTitle)
+                    Spacer()
+                }
+                SidebarFind()
             }
             .padding(.horizontal, Space.m)
             .padding(.vertical, Space.s)
@@ -244,6 +247,61 @@ private struct SidebarView: View {
             .padding(.horizontal, Space.m)
             .padding(.vertical, Space.m)
             .help("Settings (⌘,)")
+        }
+    }
+}
+
+/// Above the pages: a look-alike of a search field that opens the ⌘K command bar, and the Ask Teyla button (⌘J).
+/// Both were only in the View menu and the toolbar; here they cannot be missed.
+private struct SidebarFind: View {
+    @Environment(AppModel.self) private var model
+
+    var body: some View {
+        VStack(spacing: Space.xs) {
+            Button {
+                model.openCommandBar()
+            } label: {
+                HStack(spacing: Space.s) {
+                    Image(systemName: "magnifyingglass")
+                    Text("Search")
+                    Spacer(minLength: Space.xs)
+                    Text("⌘K").foregroundStyle(Palette.textTertiary)
+                }
+                .font(Typo.body)
+                .foregroundStyle(Palette.textSecondary)
+                .padding(.horizontal, Space.s)
+                .padding(.vertical, Space.s)
+                .frame(maxWidth: .infinity)
+                .background(Palette.track, in: RoundedRectangle(cornerRadius: Radius.control))
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .help("Search pages, products and actions (⌘K)")
+            .accessibilityLabel("Search")
+            #if !STORE
+            if model.assistantAvailable {
+                Button {
+                    model.toggleAssistant()
+                } label: {
+                    HStack(spacing: Space.s) {
+                        Image(systemName: "sparkles")
+                        Text("Ask Teyla")
+                        Spacer(minLength: Space.xs)
+                        Text("⌘J").foregroundStyle(Palette.textTertiary)
+                    }
+                    .font(Typo.body)
+                    .foregroundStyle(Palette.primary)
+                    .padding(.horizontal, Space.s)
+                    .padding(.vertical, Space.s)
+                    .frame(maxWidth: .infinity)
+                    .background(Palette.primaryTint, in: RoundedRectangle(cornerRadius: Radius.control))
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .help("Ask Teyla (⌘J)")
+                .accessibilityLabel("Ask Teyla")
+            }
+            #endif
         }
     }
 }
