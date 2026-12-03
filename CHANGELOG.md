@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 0.66.1 — 2026-12-03
+
 ### Fixed
 
 - **The Ask Teyla panel works in the Mac TestFlight build.** The bridge now allows `teyla ask` (#632).

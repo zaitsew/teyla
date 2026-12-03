@@ -91,7 +91,7 @@ targets:
       properties:
         CFBundleName: Teyla
         CFBundleDisplayName: Teyla
-        CFBundleShortVersionString: "0.66.0"
+        CFBundleShortVersionString: "0.66.1"
         # Raise CURRENT_PROJECT_VERSION below by hand for each upload: the release tool does not.
         CFBundleVersion: "$(CURRENT_PROJECT_VERSION)"
         # The Mac's pairing code is a QR code holding `teyla-pair:v1:<key>`; the system Camera opens it here.
@@ -138,7 +138,7 @@ targets:
       properties:
         CFBundleName: Teyla
         CFBundleDisplayName: Teyla
-        CFBundleShortVersionString: "0.66.0"
+        CFBundleShortVersionString: "0.66.1"
         CFBundleVersion: "$(CURRENT_PROJECT_VERSION)"
         NSExtension:
           NSExtensionPointIdentifier: com.apple.share-services
@@ -177,7 +177,7 @@ targets:
       properties:
         CFBundleName: Teyla
         CFBundleDisplayName: Teyla
-        CFBundleShortVersionString: "0.66.0"
+        CFBundleShortVersionString: "0.66.1"
         CFBundleVersion: "$(CURRENT_PROJECT_VERSION)"
         NSExtension:
           NSExtensionPointIdentifier: com.apple.widgetkit-extension
