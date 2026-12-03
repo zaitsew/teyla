@@ -111,3 +111,30 @@ final class PortfolioFormatTests: XCTestCase {
         XCTAssertNil(LaunchOptions(environment: [:], defaults: defaults).tab)
     }
 }
+
+final class ProductSearchPhoneTests: XCTestCase {
+    private let products = [
+        PortfolioProduct(id: "alpha", title: "Alpha", stage: "beta", health: "off_track"),
+        PortfolioProduct(id: "beta-tool", title: "Beta Tool", stage: "live", health: "on_track"),
+        PortfolioProduct(id: "old-site", title: "Old Site", stage: "live", health: "parked"),
+    ]
+
+    private func ids(_ filter: PortfolioFilter, _ query: String) -> [String] {
+        ProductSearch.visible(products, filter: filter, showParked: false, query: query).map(\.id)
+    }
+
+    func testAnEmptyQueryKeepsTheSegmentList() {
+        XCTAssertEqual(ids(.all, ""), ["alpha", "beta-tool", "old-site"])
+        XCTAssertEqual(ids(.attention, "  "), ["alpha"])
+    }
+
+    func testTheQueryNarrowsTheSegmentAndRanksTitleFirst() {
+        XCTAssertEqual(ids(.all, "beta"), ["beta-tool", "alpha"])
+        XCTAssertEqual(ids(.attention, "beta"), ["alpha"])
+    }
+
+    func testAParkedProductIsFoundByName() {
+        XCTAssertEqual(ids(.all, "old"), ["old-site"])
+        XCTAssertEqual(ids(.all, "zzz"), [])
+    }
+}

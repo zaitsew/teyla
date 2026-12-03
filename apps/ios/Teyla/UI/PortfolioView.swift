@@ -5,6 +5,7 @@ struct PortfolioView: View {
     @Environment(AppModel.self) private var model
     @Binding var showNewTask: Bool
     @State private var filter: PortfolioFilter = .all
+    @State private var query = ""
     @State private var path: [ProductRoute]
 
     init(showNewTask: Binding<Bool>, options: LaunchOptions = LaunchOptions()) {
@@ -35,6 +36,7 @@ struct PortfolioView: View {
             }
             .background(Palette.background)
             .refreshable { await model.refresh() }
+            .searchable(text: $query, prompt: "Search products")
             .navigationTitle("All products")
             .navigationBarTitleDisplayMode(.large)
             .navigationDestination(for: ProductRoute.self) { route in
@@ -58,9 +60,14 @@ struct PortfolioView: View {
     @ViewBuilder
     private func list(_ portfolio: Portfolio) -> some View {
         let growth = model.snapshot?.console?.compact.growth ?? .missing
-        let shown = PortfolioFormat.visible(portfolio.products, filter: filter)
+        let shown = ProductSearch.visible(portfolio.products, filter: filter, showParked: false, query: query)
+        let searching = !query.trimmingCharacters(in: .whitespaces).isEmpty
         if portfolio.products.isEmpty {
             Label("No products are registered on your Mac yet.", systemImage: "tray")
+                .foregroundStyle(Palette.textSecondary)
+        } else if shown.isEmpty && searching {
+            Text("No product matches \u{201C}\(query.trimmingCharacters(in: .whitespaces))\u{201D}.")
+                .font(Typo.body)
                 .foregroundStyle(Palette.textSecondary)
         } else if shown.isEmpty {
             Label("Nothing needs attention.", systemImage: "checkmark.circle")
