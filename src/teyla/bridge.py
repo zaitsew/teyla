@@ -62,6 +62,8 @@ ALLOW: dict[tuple[str, ...], frozenset[str]] = {
     ("state",): frozenset({"--json"}),
     ("answer",): frozenset({"--json"}),
     ("say",): frozenset({"--json"}),
+    # Ask Teyla panel: `ask --json -- QUESTION`, history JSON on stdin. `--allow-network` stays a terminal decision.
+    ("ask",): frozenset({"--json"}),
     ("dispatch",): frozenset({"--json", "--harness"}),
     ("start",): frozenset({"--json"}),
     ("apply",): frozenset({"--yes", "--dry"}),
@@ -98,7 +100,7 @@ ALLOW: dict[tuple[str, ...], frozenset[str]] = {
 }
 # Only these may carry a `--` (free text after it). Every other command refuses `--`: argparse would read
 # `config -- set k=v` as `config set k=v`. `startup` takes one, and only as `startup yc -- answer ...`.
-DASH_DASH = {("answer",), ("say",), ("dispatch",)}
+DASH_DASH = {("answer",), ("say",), ("dispatch",), ("ask",)}
 GOAL_VERBS = {"add", "set"}
 
 
