@@ -32,7 +32,7 @@ final class AssistantChat {
     func newChat(model: AppModel) {
         task?.cancel()
         task = nil
-        if let entryID { model.dismiss(entryID) }
+        if let entryID { model.abandonAsk(entryID) }
         entryID = nil
         turns = []
         error = nil
@@ -63,7 +63,7 @@ final class AssistantChat {
                     return
                 }
                 if Date() > deadline {
-                    model.dismiss(id)
+                    model.abandonAsk(id)
                     entryID = nil
                     error = PhoneAssistant.notAnswered
                     isWaiting = false

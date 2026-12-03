@@ -512,6 +512,8 @@ final class AppModel {
         guard let index = list.firstIndex(where: { $0.id == result.id }) else { return }
         list[index].outcome = .init(ok: result.ok, via: result.via, detail: result.detail,
                                     answer: result.answer.isEmpty ? nil : result.answer)
+        // A reply nobody waits for any more (the sheet timed out or the chat was cleared) is read, its file removed, and dropped.
+        if abandonedAsks.remove(result.id) != nil { list.remove(at: index) }
         setPending(list)
     }
 
@@ -524,7 +526,8 @@ final class AppModel {
 
     /// Signs and writes one `ask` entry. Returns its id, or nil when it was not handed to the folder (`sendError` says why).
     func sendAsk(question: String, history: [AssistantTurn]) async -> String? {
-        guard let text = try? PhoneAssistant.payload(question: question, history: history) else {
+        guard let question = PhoneAssistant.question(question),
+              let text = try? PhoneAssistant.payload(question: question, history: history) else {
             sendError = "That question cannot be sent."
             return nil
         }
@@ -538,7 +541,15 @@ final class AppModel {
     }
 
     /// True while a question waits for the Mac: the relay is then read every 3 s instead of every 15 s.
-    var hasWaitingAsk: Bool { pending.contains { $0.kind == .ask && $0.isWaiting } }
+    var hasWaitingAsk: Bool { pending.contains { $0.kind == .ask && $0.isWaiting && !abandonedAsks.contains($0.id) } }
+
+    /// The sheet stopped waiting for this entry. A late reply is still collected, so its `sent/` file is deleted, and then dropped.
+    func abandonAsk(_ id: String) {
+        guard pending.contains(where: { $0.id == id }) else { return }
+        if outcome(of: id) != nil { dismiss(id) } else { abandonedAsks.insert(id) }
+    }
+
+    @ObservationIgnored private var abandonedAsks: Set<String> = []
 
     /// Removes a shown result (or a stuck entry) from the phone.
     func dismiss(_ id: String) {
@@ -556,7 +567,8 @@ final class AppModel {
 
     private func setPending(_ list: [PendingAction]) {
         pending = list
-        pendingStore.save(list)
+        // Ask Teyla is memory only: its question and answer never reach UserDefaults.
+        pendingStore.save(list.filter { $0.kind != .ask })
     }
 
     // MARK: Derived

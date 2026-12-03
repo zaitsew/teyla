@@ -31,7 +31,10 @@ enum PhoneAssistant {
     /// The question to send, or nil when there is nothing to ask: folded to single spaces, at most 2,000 characters.
     static func question(_ raw: String) -> String? {
         guard let folded = AssistantLogic.cleanQuestion(raw) else { return nil }
-        return clip(folded, maxQuestionChars)
+        // The cut can end on a space; trimming makes the result its own fixed point, so the hash of the question the
+        // owner saw is the hash of the question in the payload.
+        let cut = clip(folded, maxQuestionChars).trimmingCharacters(in: .whitespaces)
+        return cut.isEmpty ? nil : cut
     }
 
     /// The turns that go with a question: the last 10, then the oldest dropped until the turns fit 12,000 characters.

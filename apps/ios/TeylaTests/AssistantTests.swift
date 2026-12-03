@@ -95,3 +95,51 @@ final class PhoneAssistantTests: XCTestCase {
         XCTAssertTrue(AssistantLogic.previewAnswer(for: "q").answer.contains("Preview"))
     }
 }
+
+@MainActor
+final class AskPendingTests: XCTestCase {
+    private struct NoKeyStore: KeyStore {
+        func load() -> Data? { nil }
+        func save(_ key: Data) throws {}
+        func delete() {}
+    }
+
+    private func model(defaults: UserDefaults) -> AppModel {
+        let url = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
+            .deletingLastPathComponent().deletingLastPathComponent().appendingPathComponent("tests/fixtures/state.v2.json")
+        return AppModel(environment: ["TEYLA_STATE_FIXTURE": url.path], defaults: defaults, keyStore: NoKeyStore())
+    }
+
+    func testAQuestionWhoseTwoThousandthCharacterIsASpaceKeepsItsHash() {
+        let raw = String(repeating: "a", count: 1_999) + " b"
+        let question = PhoneAssistant.question(raw)
+        XCTAssertEqual(question?.unicodeScalars.count, 1_999)
+        XCTAssertEqual(question.flatMap(PhoneAssistant.question), question)
+    }
+
+    func testAnAnswerIsNeverWrittenToDefaults() async throws {
+        let suite = "AskPending-\(UUID().uuidString)"
+        let defaults = UserDefaults(suiteName: suite)!
+        let model = model(defaults: defaults)
+        await model.refresh()
+        let sentID = await model.sendAsk(question: "Which product needs me?", history: [])
+        let id = try XCTUnwrap(sentID)
+        for _ in 0..<40 where model.outcome(of: id) == nil { try await Task.sleep(for: .milliseconds(100)) }
+        XCTAssertNotNil(model.outcome(of: id)?.answer)
+        let stored = defaults.data(forKey: "pendingActions").flatMap { String(data: $0, encoding: .utf8) } ?? ""
+        XCTAssertFalse(stored.contains("Preview"), "the answer stays in memory")
+        XCTAssertFalse(stored.contains("Which product"), "so does the question")
+    }
+
+    func testAnAbandonedAskStopsTheFastPollAndIsDroppedWhenItsReplyArrives() async throws {
+        let model = model(defaults: UserDefaults(suiteName: "AskPending-\(UUID().uuidString)")!)
+        await model.refresh()
+        let sentID = await model.sendAsk(question: "Where do users grow?", history: [])
+        let id = try XCTUnwrap(sentID)
+        XCTAssertTrue(model.hasWaitingAsk)
+        model.abandonAsk(id)
+        XCTAssertFalse(model.hasWaitingAsk)
+        for _ in 0..<40 where model.pending.contains(where: { $0.id == id }) { try await Task.sleep(for: .milliseconds(100)) }
+        XCTAssertFalse(model.pending.contains { $0.id == id })
+    }
+}
