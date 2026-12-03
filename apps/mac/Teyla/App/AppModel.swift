@@ -84,6 +84,7 @@ final class AppModel {
     let todayPage: TodayModel
     let startup: StartupModel
     let commandBar: CommandBarModel
+    let assistant: AssistantModel
     let settingsPage: SettingsModel
     @ObservationIgnored private var hotKeyTalk = PushToTalk()
     #if !STORE
@@ -122,6 +123,7 @@ final class AppModel {
         todayPage = TodayModel(cli: cli)
         startup = StartupModel(cli: cli)
         commandBar = CommandBarModel()
+        assistant = AssistantModel(cli: cli)
         settingsPage = SettingsModel(cli: cli)
         let names: () -> [String] = { [weak self] in
             NewTask.products(self?.snapshot?.products ?? []).map(\.name)
@@ -814,6 +816,23 @@ final class AppModel {
     func showMainWindow() {
         openMainWindow?()
         NSApp.activate(ignoringOtherApps: true)
+    }
+
+    /// The Ask Teyla panel runs `teyla ask`, which calls the owner's `claude` on this Mac: the admin build only. The store
+    /// build never offers it, paired with the bridge or not (the bridge does not run `ask`).
+    var assistantAvailable: Bool {
+        #if STORE
+        return false
+        #else
+        return capabilities.assistant && !teylaMissing && !showsWelcomeOnly
+        #endif
+    }
+
+    /// ⌘J and the toolbar's sparkles: shows or hides the panel.
+    func toggleAssistant() {
+        guard assistantAvailable else { return }
+        showMainWindow()
+        assistant.toggle()
     }
 
     /// Opens the new-task sheet (⌘N, the toolbar, the menu bar).

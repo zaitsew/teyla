@@ -40,6 +40,7 @@
   teyla state [--json]                                             ranked questions, products and running sessions in one snapshot
   teyla portfolio [--json] [--refresh] [--product ID]              where every product stands: health, platforms, PRs, spend
   teyla answer <id-prefix> <text...> [--json] [--dry]              answer a question inside the session that asked it
+  teyla ask "<question>" [--json] [--allow-network]                ask about your products and work; answered from Teyla's own state
   teyla relay on|off|status [--json]                               the iPhone relay: switch it on or off, say where it stands
   teyla relay connect [--json]                                     the whole setup: on, key, first sync, hand the key to Teyla for Mac
   teyla relay pair [--json] [--rotate]                             create the shared key, print the pairing string
@@ -696,6 +697,8 @@ def build_parser() -> argparse.ArgumentParser:
     portfolio_mod.register(sp)
     from . import answer as answer_mod
     answer_mod.register(sp)
+    from . import ask as ask_mod
+    ask_mod.register(sp)
     from . import relay as relay_mod
     relay_mod.register(sp)
     from . import bridge as bridge_mod

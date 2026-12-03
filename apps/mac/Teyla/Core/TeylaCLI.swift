@@ -506,6 +506,23 @@ actor TeylaCLI: TeylaBackend {
         return pairing
     }
 
+    /// `teyla ask --json -- <question>`, with the chat so far as JSON on stdin. The command calls the owner's own `claude`
+    /// (docs/PRIVACY.md row 65); its failures are one line on stderr. A preview answers with a fixed line and calls nothing.
+    func ask(question: String, history: [AssistantTurn]) async throws -> AskAnswer {
+        if fixtureURL != nil {
+            try? await Task.sleep(for: .milliseconds(600))
+            return AssistantLogic.previewAnswer(for: question)
+        }
+        let out = try await run(Self.askArguments(question: question), timeout: 100, stdin: try AssistantLogic.encodeRequest(history: history))
+        guard out.status == 0 else {
+            if out.status == 2, out.stderrText.contains("invalid choice") || out.stderrText.contains("unrecognized") {
+                throw TeylaError.unavailable("Update the teyla command: this version has no `teyla ask`.")
+            }
+            throw TeylaError.failed(code: out.status, message: Self.oneLine(out.stderrText))
+        }
+        return try AssistantLogic.decodeAnswer(out.stdout)
+    }
+
     /// Runs a delivering command (`answer`, `say`, `dispatch`) and reads its `{ok, via, detail, id}` verdict.
     private func deliver(_ args: [String], timeout: TimeInterval) async throws -> AnswerResult {
         let out = try await run(args, timeout: timeout)
@@ -537,6 +554,8 @@ actor TeylaCLI: TeylaBackend {
     }
 
     static let relayPairArguments = ["relay", "pair", "--json"]
+    /// After `--` the question is a word even when it starts with a dash.
+    static func askArguments(question: String) -> [String] { ["ask", "--json", "--", question] }
 
     func snooze(id: String, days: Int) async throws {
         try await simpleCommand(["asks", "snooze", id, String(days)])

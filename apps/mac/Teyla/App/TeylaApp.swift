@@ -35,6 +35,9 @@ struct TeylaApp: App {
             CommandGroup(before: .toolbar) {
                 Button("Command Bar…") { model.openCommandBar() }
                     .keyboardShortcut("k")
+                Button("Ask Teyla") { model.toggleAssistant() }
+                    .keyboardShortcut("j")
+                    .disabled(!model.assistantAvailable)
                 Divider()
             }
         }
