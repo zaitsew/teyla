@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- **Product search, and Ask Teyla on the Mac and the iPhone.** The Mac Products page has a search field and Cmd-K matches repo, stage, focus and platform; the iPhone Products tab has the same search. `teyla ask "<question>"` answers from Teyla's own state snapshot (portfolio, waiting questions, tasks, finished work, today's posts) through `claude -p` with no tools; the Mac app gets an "Ask Teyla" panel (cmd-J). The iPhone has Ask Teyla too: it sends the question through the signed relay outbox as the new kind `ask`, and the Mac answers with `teyla ask` and writes the `answer` into `sent/<id>.json`.
+
 ## 0.65.3 — 2026-12-01
 
 - **The guard also stops an orphan Instruments helper.** When `xctrace` exits or is killed but its `DTServiceHub` keeps recording, the helper keeps writing `instruments*.ktrace` files, and the sweep skips them because they are open. `guard tick` now stops a `DTServiceHub` (SIGTERM, 10 s, SIGKILL) when no xctrace or Instruments process is alive, it holds an open `instruments*.ktrace` in the temp folders (`lsof -p`), it has run 10 minutes, and either those files total 1 GB or the disk is under `sweep_urgent_free_gb` (20). A hub with no open ktrace (Xcode debugging) is never touched. It logs pid, elapsed time, file count and size, posts a notification, adds an alert note and runs the temp sweep; `--dry` only reports, and `guard.hung_tools=false` turns it off with the xctrace step.
