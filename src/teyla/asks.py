@@ -133,7 +133,7 @@ class Ask:
     dupes: list = dataclasses.field(default_factory=list)    # ids collapsed into this ask; in the JSON when any
     task: str = ""            # id of the scheduled task that started the session (desktop `scheduledTaskId`); not in the JSON
 
-    def to_dict(self, now: float, attribution: bool = False) -> dict:
+    def to_dict(self, now: float, attribution: bool = False, reg: dict | None = None, headline: str = "") -> dict:
         """The JSON row. `attribution` adds `attributed_by` (`asks --json`); the `teyla state` snapshot
         keeps its version 2 keys."""
         d = dataclasses.asdict(self)
@@ -150,6 +150,8 @@ class Ask:
         d.pop("task")
         if not d["dupes"]:
             d.pop("dupes")
+        from . import ask_shape
+        d.update(ask_shape.shape(self, registry.load() if reg is None else reg, headline=headline))
         return d
 
 
@@ -1578,9 +1580,14 @@ def render_json(items: list[Ask], now: float, *, muted: list[Ask] | None = None,
                 counts: tuple[int, int] = (0, 0), reasons: dict | None = None) -> str:
     reg = registry.load() if reg is None else reg
     muted = muted or []
+    try:
+        from . import state as _state
+        heads = _state.cached_headlines()
+    except Exception:  # noqa: BLE001 — the headline is an upgrade; the fallback always works
+        heads = {}
     filtered = dict.fromkeys(REASONS, 0) if reasons is None else {k: reasons.get(k, 0) for k in REASONS}
     return json.dumps({"waiting": len(items), "archived": sum(1 for a in items if a.archived),
-                       "generated": _iso(now), "items": [a.to_dict(now, attribution=True) for a in items],
+                       "generated": _iso(now), "items": [a.to_dict(now, attribution=True, reg=reg, headline=heads.get(a.id, "")) for a in items],
                        "groups": group_dicts(items, reg),
                        "muted": len(muted), "muted_products": sorted({a.product for a in muted}),
                        "resolved": counts[0], "duplicates": counts[1], "filtered": filtered}, indent=1)
