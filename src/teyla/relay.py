@@ -26,6 +26,11 @@ A `claimed` entry found at the start of a pass was cut off between claim and res
 `ok: false, "interrupted; check the session, then send again"` and is never retried. The journal
 holds no text. Entries older than 8 days are dropped: the 7-day window makes a replay impossible.
 
+One more kind, `ask`, is the phone's "Ask Teyla": `target` is `assistant`, `text` is a JSON object
+`{"question", "history"}` (question up to 2,000 characters, history up to 10 turns and 12,000 characters, refused
+over either), and `about` is the SHA-256 of the question. The Mac calls `ask.ask` in this process (no shell, no command
+line holds the text) and writes the answer into `sent/<id>.json` as `answer`; the journal never keeps it.
+
 One more kind, `activity`, is the phone's "+1" on the Growth tab: `target` is one of `ACTIVITY_KINDS`, `text` is
 the fixed string `+1`, `about` is the SHA-256 of the kind, and it runs exactly `teyla growth log --kind <target>`.
 The kind is checked against the fixed list, so free text never reaches a command line.
@@ -66,6 +71,7 @@ import time
 from xml.sax.saxutils import escape as _xml
 
 from . import answer as answer_mod
+from . import ask as ask_mod
 from . import asks, config, github_activity
 from . import routine_install as ri
 from . import state as snapshot
@@ -83,19 +89,26 @@ MAX_AGE_S = 7 * 86400
 MAX_AHEAD_S = 600
 JOURNAL_KEEP_S = 8 * 86400
 YOUNG_FILE_S = 120               # a file this fresh that does not parse may still be arriving
-KINDS = ("answer", "say", "dispatch", "close", "reopen", "activity")
+KINDS = ("answer", "say", "dispatch", "close", "reopen", "activity", "ask")
 # The kinds of `teyla growth log --kind`: the phone's `activity` entry may name only these. Fixed here, never read from an entry.
 ACTIVITY_KINDS = ("post", "comment", "reply", "email", "dm", "call", "meeting", "icp-meeting", "ad", "outreach", "response")
 ACTIVITY_WEEKS = 17
 FIELDS = frozenset({"v", "id", "kind", "target", "about", "text", "created", "device", "sig"})
 DETAIL_MAX = 300
+# `ask` (the phone's "Ask Teyla"): the entry's `text` is a JSON object {"question", "history"}. These caps are checked on the
+# Mac, whatever the phone says; an entry over any of them is refused, not trimmed.
+ASK_TARGET = "assistant"
+ASK_MAX_TEXT = 16_000            # the question, the history and the JSON around them
+ASK_QUESTION_CHARS = 2_000
+ASK_HISTORY_TURNS = 10
+ASK_HISTORY_CHARS = 12_000
 RUN_TIMEOUT_S = {"say": 60, "dispatch": 180, "close": 60, "reopen": 60, "activity": 60}
 
 _UUID = r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}"
 _UUID_RE = re.compile(_UUID, re.ASCII | re.IGNORECASE)
 _FILE_RE = re.compile(_UUID + r"\.json", re.ASCII | re.IGNORECASE)
 _PATTERNS = {
-    "kind": re.compile(r"answer|say|dispatch|close|reopen|activity", re.ASCII),
+    "kind": re.compile(r"answer|say|dispatch|close|reopen|activity|ask", re.ASCII),
     "target": re.compile(r"[A-Za-z0-9_.:#/-]{1,200}", re.ASCII),
     "about": re.compile(r"[0-9a-f]{64}", re.ASCII),
     "created": re.compile(r"[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(\.[0-9]{1,6})?(Z|[+-][0-9]{2}:[0-9]{2})", re.ASCII),
@@ -338,7 +351,10 @@ def entry_shape(obj) -> str:
         obj["text"].encode("utf-8")
     except UnicodeEncodeError:
         return "malformed entry: text"
-    if len(obj["text"]) > MAX_TEXT:
+    if obj["kind"] == "ask":
+        if len(obj["text"]) > ASK_MAX_TEXT:
+            return "text is longer than 16,000 characters"
+    elif len(obj["text"]) > MAX_TEXT:
         return "text is longer than 8,000 characters"
     if not obj["text"].strip() or "\x00" in obj["text"]:
         return "malformed entry: text"
@@ -591,8 +607,10 @@ def _sent_exists(dirs: "Dirs", eid: str) -> bool:
     return True
 
 
-def write_sent(dirs: "Dirs", eid: str, ok: bool, via: str, detail: str, now: float) -> None:
+def write_sent(dirs: "Dirs", eid: str, ok: bool, via: str, detail: str, now: float, answer: str = "") -> None:
     body = {"id": eid, "ok": ok, "via": via, "detail": _clip(detail), "done_at": _iso(now)}
+    if answer:
+        body["answer"] = answer[:ask_mod.ANSWER_MAX_CHARS]     # only an `ask` has one; the journal never keeps it
     _write_atomic_at(dirs.sent, f"{eid}.json", (json.dumps(body, indent=1, ensure_ascii=False) + "\n").encode("utf-8"))
 
 
@@ -854,6 +872,48 @@ def gtm_view(runner=None, base: list[str] | None = None) -> dict | None:
             "untagged_drafts": n(raw.get("untagged_drafts"))}
 
 
+def parse_ask(text: str) -> tuple[str, list[dict]]:
+    """(question, history) from an `ask` entry's text, or ValueError with the reason. Nothing is trimmed: a payload over a
+    cap is refused. The question is plain text for a model prompt; it is never put on a command line."""
+    try:
+        data = json.loads(text)
+    except (ValueError, RecursionError):
+        raise ValueError("malformed entry: text")
+    if not isinstance(data, dict) or set(data) != {"question", "history"}:
+        raise ValueError("malformed entry: text")
+    question, history = data["question"], data["history"]
+    if not isinstance(question, str) or not question.strip():
+        raise ValueError("malformed entry: text")
+    if len(question) > ASK_QUESTION_CHARS:
+        raise ValueError("the question is longer than 2,000 characters")
+    if not isinstance(history, list):
+        raise ValueError("malformed entry: text")
+    if len(history) > ASK_HISTORY_TURNS:
+        raise ValueError("the chat history is longer than 10 turns")
+    total = 0
+    for t in history:
+        if (not isinstance(t, dict) or set(t) != {"role", "text"} or t["role"] not in ("user", "assistant")
+                or not isinstance(t["text"], str)):
+            raise ValueError("malformed entry: text")
+        total += len(t["text"])
+    if total > ASK_HISTORY_CHARS:
+        raise ValueError("the chat history is longer than 12,000 characters")
+    return question, history
+
+
+def deliver_ask(question: str, history: list[dict], ask_fn) -> tuple[bool, str, str, str]:
+    """(ok, via, detail, answer): `teyla ask`'s own function, in this process. The model call goes through ask.ask, so the
+    safe-mode gate and the no-tools `claude -p` are the same as on the command line."""
+    try:
+        res = ask_fn(question, history)
+    except ask_mod.AskError as exc:
+        return False, "", _clip(exc.message), ""
+    answer = str(res.get("answer") or "").strip() if isinstance(res, dict) else ""
+    if not answer:
+        return False, "", "the model gave no answer", ""
+    return True, "ask", "answered", answer
+
+
 def deliver_answer(item: asks.Ask, text: str, answer_fn) -> tuple[bool, str, str]:
     res = answer_fn(item, text, clipboard=False)
     return bool(res.get("ok")), str(res.get("via") or ""), str(res.get("detail") or "")
@@ -864,7 +924,7 @@ def deliver_answer(item: asks.Ask, text: str, answer_fn) -> tuple[bool, str, str
 class Pass:
     """What one pass works from: the folder, the key, the facts the phone's `about` is checked against."""
 
-    def __init__(self, dirs, key, now, snap, items, answer_fn, runner, base):
+    def __init__(self, dirs, key, now, snap, items, answer_fn, runner, base, ask_fn=None):
         self.dirs, self.key, self.now = dirs, key, now
         self.answers = {r["id"]: r["question"] for r in snap.get("asks", []) if isinstance(r, dict) and "id" in r}
         self.running = {r["id"]: r.get("title", "") for r in snap.get("running", []) if isinstance(r, dict) and r.get("id")}
@@ -872,6 +932,7 @@ class Pass:
         self.rows = {r["id"]: r for r in snap.get("asks", []) if isinstance(r, dict) and "id" in r}
         self.items = {a.id: a for a in items}
         self.answer_fn, self.runner, self.base = answer_fn, runner, base
+        self.ask_fn = ask_fn or ask_mod.ask
 
 
 def recover(dirs: Dirs, now: float) -> list[dict]:
@@ -907,7 +968,9 @@ def _replay(p: Pass, e: dict, name: str) -> dict:
     rec = _journal_read(e["id"]) or {}
     res = rec.get("result") if isinstance(rec.get("result"), dict) else None
     if not _sent_exists(p.dirs, e["id"]):
-        if res and rec.get("state") in ("done", "rejected", "interrupted"):
+        if res and res.get("via") == "ask" and res.get("ok"):
+            write_sent(p.dirs, e["id"], False, "", "already answered; ask again", p.now)    # the journal holds no answer text
+        elif res and rec.get("state") in ("done", "rejected", "interrupted"):
             write_sent(p.dirs, e["id"], bool(res.get("ok")), str(res.get("via") or ""), str(res.get("detail") or ""), p.now)
         else:
             write_sent(p.dirs, e["id"], False, "", "already handled", p.now)
@@ -915,10 +978,10 @@ def _replay(p: Pass, e: dict, name: str) -> dict:
     return {"id": e["id"], "ok": False, "detail": "replay: already handled"}
 
 
-def _decide(p: Pass, e: dict) -> tuple[bool, str, str, str]:
-    """(ok, via, detail, state). Checks, then delivery. state is `done` or `rejected`."""
+def _decide(p: Pass, e: dict) -> tuple[bool, str, str, str, str]:
+    """(ok, via, detail, state, answer). Checks, then delivery. state is `done` or `rejected`."""
     def no(why: str):
-        return False, "", why, "rejected"
+        return False, "", why, "rejected", ""
     age = p.now - (_created_epoch(e["created"]) or 0.0)
     if age > MAX_AGE_S:
         return no("too old (more than 7 days); send it again")
@@ -943,6 +1006,14 @@ def _decide(p: Pass, e: dict) -> tuple[bool, str, str, str]:
         if e["text"] != "+1":
             return no("malformed entry: text")
         seen = target
+    elif kind == "ask":
+        if target != ASK_TARGET:
+            return no("unknown target")
+        try:
+            question, history = parse_ask(e["text"])
+        except ValueError as exc:
+            return no(str(exc))
+        seen = question
     elif kind == "say":
         seen = p.running.get(target)
         if seen is None:
@@ -953,8 +1024,11 @@ def _decide(p: Pass, e: dict) -> tuple[bool, str, str, str]:
             return no("unknown product")
     if not hmac.compare_digest(sha256_hex(str(seen)).encode("ascii"), e["about"].encode("ascii")):
         return no("it changed since you read it; look again")
+    answer = ""
     try:
-        if kind == "answer":
+        if kind == "ask":
+            ok, via, detail, answer = deliver_ask(question, history, p.ask_fn)
+        elif kind == "answer":
             ok, via, detail = deliver_answer(p.items[target], e["text"], p.answer_fn)
         elif kind in ("close", "reopen"):
             ok, via, detail = deliver_ask_action(kind, target, p.runner, p.base)
@@ -963,8 +1037,8 @@ def _decide(p: Pass, e: dict) -> tuple[bool, str, str, str]:
         else:
             ok, via, detail = deliver_subcommand(kind, target, e["text"], p.runner, p.base)
     except Exception as exc:  # noqa: BLE001 — whatever went wrong, the entry has been claimed: report, never retry
-        return False, "", f"delivery failed ({type(exc).__name__}); check the session, then send again", "done"
-    return ok, via, detail, "done"
+        return False, "", f"delivery failed ({type(exc).__name__}); check the session, then send again", "done", ""
+    return ok, via, detail, "done", answer
 
 
 def process_one(p: Pass, name: str, stem: str) -> dict | None:
@@ -995,10 +1069,10 @@ def process_one(p: Pass, name: str, stem: str) -> dict | None:
         return _reject_unsigned(p, name, stem, "bad signature")
     if not _claim(obj, p.now):
         return _replay(p, obj, name)
-    ok, via, detail, state = _decide(p, obj)
+    ok, via, detail, state, answer = _decide(p, obj)
     result = {"ok": ok, "via": via, "detail": _clip(detail)}
     _journal_set(obj["id"].lower(), state, p.now, result)
-    write_sent(p.dirs, obj["id"], ok, via, detail, p.now)
+    write_sent(p.dirs, obj["id"], ok, via, detail, p.now, answer)
     _unlink(p.dirs, name)
     return {"id": obj["id"], "kind": obj["kind"], **result}
 
@@ -1081,7 +1155,7 @@ def write_snapshot(dirs: Dirs, key: bytes, snap: dict) -> None:
     _write_atomic_at(dirs.root, "state.teyla", state_file(key, state_bytes(snap)))
 
 
-def sync(*, now: float | None = None, source=None, answer_fn=None, runner=None, base: list[str] | None = None,
+def sync(*, now: float | None = None, source=None, answer_fn=None, ask_fn=None, runner=None, base: list[str] | None = None,
          folder: pathlib.Path | None = None) -> dict:
     """One pass. Returns {"skipped": reason} or {"processed": [...], "recovered": [...]}."""
     if config.safe_mode():
@@ -1114,7 +1188,7 @@ def sync(*, now: float | None = None, source=None, answer_fn=None, runner=None, 
             snap, items = source(now)
             write_snapshot(dirs, key, snap)
             p = Pass(dirs, key, now, snap, items, answer_fn or answer_mod.answer, runner or run_command,
-                     base or teyla_command())
+                     base or teyla_command(), ask_fn)
             processed = process_outbox(p)
             processed += _pull_taste(dirs, key, now)
             if processed or recovered:

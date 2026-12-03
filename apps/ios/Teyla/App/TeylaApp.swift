@@ -25,6 +25,8 @@ struct RootView: View {
     @Environment(AppModel.self) private var model
     @Environment(\.scenePhase) private var scenePhase
     @State private var showNewTask = false
+    /// The Ask Teyla chat, kept here so it survives closing the sheet.
+    @State private var assistant = AssistantChat()
     @State private var tab: AppTab
     private let options: LaunchOptions
 
@@ -42,16 +44,20 @@ struct RootView: View {
                 tabs
             }
         }
-        // Read on launch and every 15 s while the app is in the foreground.
+        // Read on launch and every 15 s while the app is in the foreground; every 3 s while a question waits for the Mac.
         .task(id: scenePhase) {
             guard scenePhase == .active else { return }
             while !Task.isCancelled {
                 await model.refresh()
-                try? await Task.sleep(for: .seconds(15))
+                var waited = 0
+                while waited < PhoneAssistant.pollSeconds(waiting: model.hasWaitingAsk), !Task.isCancelled {
+                    try? await Task.sleep(for: .seconds(1))
+                    waited += 1
+                }
             }
         }
         .alert("Could not send", isPresented: Binding(
-            get: { model.sendError != nil && !showNewTask },
+            get: { model.sendError != nil && !showNewTask && !model.assistantPresented },
             set: { if !$0 { model.sendError = nil } }
         )) {
             Button("OK") { model.sendError = nil }
@@ -101,6 +107,7 @@ struct RootView: View {
             if model.isSample { SampleBanner() }
         }
         .sheet(isPresented: $showNewTask) { NewTaskView() }
+        .sheet(isPresented: Bindable(model).assistantPresented) { AssistantView(chat: assistant) }
     }
 }
 

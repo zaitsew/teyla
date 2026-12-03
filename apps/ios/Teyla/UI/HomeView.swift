@@ -46,7 +46,8 @@ struct HomeView: View {
                 PortfolioDetailView(productID: route.id)
             }
             .toolbar {
-                ToolbarItem(placement: .topBarTrailing) {
+                ToolbarItemGroup(placement: .topBarTrailing) {
+                    AskTeylaButton()
                     Button { showNewTask = true } label: { Text("New task").fontWeight(.semibold) }
                         .disabled(model.snapshot == nil)
                 }
@@ -198,6 +199,7 @@ struct SentFromPhone: View {
         case .close: return "Close \u{00B7} \(action.label)"
         case .reopen: return "Reopen \u{00B7} \(action.label)"
         case .activity: return "+1 \u{00B7} \(action.label)"
+        case .ask: return "Ask Teyla"
         }
     }
 }

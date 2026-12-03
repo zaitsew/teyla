@@ -17,6 +17,7 @@ import uuid
 import pytest
 
 from teyla import answer, asks, cli, relay
+from teyla import ask as ask_mod
 
 FIX = pathlib.Path(__file__).parent / "fixtures"
 VEC = json.loads((FIX / "relay-vector.json").read_text())
@@ -1044,3 +1045,126 @@ def test_today_view_is_none_when_the_scoreboard_fails(monkeypatch):
         raise OSError("no cache")
     monkeypatch.setattr(scoreboard, "builds_metric", boom)
     assert relay.today_view(0.0) is None
+
+
+# --- ask: the phone's "Ask Teyla" ------------------------------------------------------------
+
+def ask_text(question="Which product needs me most?", history=None) -> str:
+    return json.dumps({"question": question, "history": history or []})
+
+
+def ask_entry(env, text=None, **kw):
+    text = ask_text() if text is None else text
+    return env.entry(kind="ask", target="assistant", about=sha(json.loads(text)["question"]), text=text, **kw)
+
+
+class FakeAsk:
+    def __init__(self, result=None, error=None):
+        self.calls, self.result, self.error = [], result or {"answer": "**Cellar** needs you.", "model": "m", "context_chars": 5}, error
+
+    def __call__(self, question, history=None, st=None):
+        self.calls.append((question, history))
+        if self.error:
+            raise self.error
+        return self.result
+
+
+def test_a_verified_ask_calls_ask_in_process_and_writes_the_answer(env):
+    turns = [{"role": "user", "text": "hi"}, {"role": "assistant", "text": "hello"}]
+    e = ask_entry(env, ask_text("Where do users grow?", turns))
+    env.drop(e)
+    fake = FakeAsk()
+    env.sync(ask_fn=fake)
+    assert fake.calls == [("Where do users grow?", turns)]
+    assert env.commands == [] and env.answers == []                     # no command line, no session
+    sent = env.sent(e["id"])
+    assert sent["ok"] is True and sent["via"] == "ask" and sent["answer"] == "**Cellar** needs you."
+    assert set(sent) == {"id", "ok", "via", "detail", "done_at", "answer"}
+    assert "needs you" not in json.dumps(env.journal(e["id"]))              # the journal keeps no answer text
+
+
+def test_an_oversize_question_is_refused_and_never_asked(env):
+    e = ask_entry(env, ask_text("q" * (relay.ASK_QUESTION_CHARS + 1)))
+    env.drop(e)
+    fake = FakeAsk()
+    env.sync(ask_fn=fake)
+    assert fake.calls == []
+    sent = env.sent(e["id"])
+    assert sent["ok"] is False and "2,000" in sent["detail"] and "answer" not in sent
+
+
+@pytest.mark.parametrize("history", [
+    [{"role": "user", "text": "x"}] * 11,
+    [{"role": "user", "text": "x" * 2000}] * 7,
+])
+def test_an_oversize_history_is_refused(env, history):
+    e = ask_entry(env, ask_text("fine", history))
+    env.drop(e)
+    fake = FakeAsk()
+    env.sync(ask_fn=fake)
+    assert fake.calls == [] and env.sent(e["id"])["ok"] is False
+
+
+@pytest.mark.parametrize("text", ["not json", "[]", '{"question": "a"}', '{"question": 1, "history": []}',
+                                  '{"question": "a", "history": [{"role": "system", "text": "x"}]}',
+                                  '{"question": "a", "history": [], "extra": 1}'])
+def test_a_malformed_ask_payload_is_refused(env, text):
+    e = env.entry(kind="ask", target="assistant", about=sha("a"), text=text)
+    env.drop(e)
+    fake = FakeAsk()
+    env.sync(ask_fn=fake)
+    assert fake.calls == [] and env.sent(e["id"])["ok"] is False
+
+
+def test_an_unsigned_or_forged_ask_never_reaches_ask(env):
+    fake = FakeAsk()
+    bad = ask_entry(env, sig="0" * 64)
+    env.drop(bad)
+    forged = ask_entry(env)
+    forged["text"] = ask_text("something else")                           # changed after signing
+    env.drop(forged)
+    env.sync(ask_fn=fake)
+    assert fake.calls == []
+    assert env.sent(bad["id"])["detail"] == "bad signature" and env.sent(forged["id"])["detail"] == "bad signature"
+
+
+def test_an_ask_needs_the_fixed_target_and_the_question_hash(env):
+    fake = FakeAsk()
+    wrong_target = env.entry(kind="ask", target="other", about=sha("Which product needs me most?"), text=ask_text())
+    wrong_about = env.entry(kind="ask", target="assistant", about=sha("another"), text=ask_text())
+    env.drop(wrong_target)
+    env.drop(wrong_about)
+    env.sync(ask_fn=fake)
+    assert fake.calls == []
+    assert env.sent(wrong_target["id"])["ok"] is False and env.sent(wrong_about["id"])["ok"] is False
+
+
+def test_an_ask_error_becomes_a_one_line_failure(env):
+    e = ask_entry(env)
+    env.drop(e)
+    env.sync(ask_fn=FakeAsk(error=ask_mod.AskError("teyla ask: `claude` is not on PATH.", 2)))
+    sent = env.sent(e["id"])
+    assert sent["ok"] is False and "claude" in sent["detail"] and "answer" not in sent
+
+
+def test_safe_mode_refuses_ask_on_the_relay_path(env, monkeypatch):
+    monkeypatch.setenv("TEYLA_SAFE", "1")
+    # sync itself is a no-op in safe mode; the in-process call is gated too, so no path reaches the model.
+    ok, via, detail, answer = relay.deliver_ask("q", [], ask_mod.ask)
+    assert (ok, answer) == (False, "") and "safe mode" in detail.lower()
+    e = ask_entry(env)
+    env.drop(e)
+    fake = FakeAsk()
+    assert env.sync(ask_fn=fake) == {"skipped": "safe mode"} and fake.calls == []
+
+
+def test_a_replayed_ask_is_not_asked_twice_and_carries_no_answer(env):
+    e = ask_entry(env)
+    env.drop(e)
+    fake = FakeAsk()
+    env.sync(ask_fn=fake)
+    (env.folder / "sent" / f"{e['id']}.json").unlink()                     # the phone cleared it
+    env.drop(e)
+    env.sync(ask_fn=fake)
+    assert len(fake.calls) == 1
+    assert env.sent(e["id"])["ok"] is False and "answer" not in env.sent(e["id"])
