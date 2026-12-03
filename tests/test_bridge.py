@@ -743,6 +743,14 @@ def test_dash_dash_cannot_smuggle_a_verb():
         assert bridge.check_argv(good) is None, good
 
 
+def test_ask_allowed_with_json_and_question_only():
+    assert bridge.check_argv(["ask", "--json", "--", "what is next?"]) is None
+    assert bridge.check_argv(["ask", "--json", "--", "--allow-network"]) is None  # free text after `--`
+    for bad in (["ask", "--allow-network", "--json", "--", "q"], ["ask", "--allow-network", "--", "q"],
+                ["ask", "--json", "--model", "x", "--", "q"], ["ask", "--bogus", "--", "q"]):
+        assert bridge.check_argv(bad) is not None, bad
+
+
 def _bridge_env(tmp_path):
     env = dict(os.environ)
     env["PYTHONPATH"] = str(pathlib.Path(bridge.__file__).resolve().parents[1])
