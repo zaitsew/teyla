@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+### Fixed
+
+- **The Ask Teyla panel works in the Mac TestFlight build.** The bridge now allows `teyla ask` (#632).
+- **Decision cards show true facts.** Age comes from the file mtime, the product from `map.yaml`, and each card has a `file://` "Open card" link. No model-made "unblocks" line and no Pay grouping from keywords (#631).
+
 ## 0.66.0 — 2026-12-03
 
 - **Product search, and Ask Teyla on the Mac and the iPhone.** The Mac Products page has a search field and Cmd-K matches repo, stage, focus and platform; the iPhone Products tab has the same search. `teyla ask "<question>"` answers from Teyla's own state snapshot (portfolio, waiting questions, tasks, finished work, today's posts) through `claude -p` with no tools; the Mac app gets an "Ask Teyla" panel (cmd-J). The iPhone has Ask Teyla too: it sends the question through the signed relay outbox as the new kind `ask`, and the Mac answers with `teyla ask` and writes the `answer` into `sent/<id>.json`.
