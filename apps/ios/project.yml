@@ -72,6 +72,8 @@ targets:
         group: Shared
       # Ask Teyla (docs/APP.md): the chat turns, starter questions and Markdown are the Mac's code; the relay part is PhoneAssistant.
       - path: ../mac/Teyla/Core/AssistantLogic.swift
+      # Plain-text search over the products (docs/APP.md): the Products tab filters with the Mac's code.
+      - path: ../mac/Teyla/Core/ProductSearch.swift
         group: Shared
     # The Share extension (docs/TASTE.md, "From the phone"). It is embedded in the app.
     dependencies:
@@ -240,6 +242,8 @@ targets:
         group: Shared
       # Ask Teyla (docs/APP.md): the chat turns, starter questions and Markdown are the Mac's code; the relay part is PhoneAssistant.
       - path: ../mac/Teyla/Core/AssistantLogic.swift
+      # Plain-text search over the products (docs/APP.md): the Products tab filters with the Mac's code.
+      - path: ../mac/Teyla/Core/ProductSearch.swift
         group: Shared
     settings:
       base:
