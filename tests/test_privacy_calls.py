@@ -50,6 +50,7 @@ ALLOWED = {
     "health.py": {17},
     "control/harness.py": {18},
     "answer.py": {18},
+    "ask.py": {65},
     "providers.py": {19},
     "products.py": {20},
     "review.py": {23},

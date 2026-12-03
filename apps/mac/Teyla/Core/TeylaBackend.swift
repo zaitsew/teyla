@@ -68,6 +68,8 @@ protocol TeylaBackend: Sendable {
     func dropNote(id: String) async throws
     func setRelay(on: Bool) async throws
     func relayPair() async throws -> String
+    /// `teyla ask --json`: a question about the owner's products and work, answered from Teyla's state. `history` is the chat so far.
+    func ask(question: String, history: [AssistantTurn]) async throws -> AskAnswer
 }
 
 extension TeylaBackend {
@@ -105,6 +107,9 @@ extension TeylaBackend {
     func dropNote(id: String) async throws { throw Self.none }
     func setRelay(on: Bool) async throws { throw Self.none }
     func relayPair() async throws -> String { throw Self.none }
+    func ask(question: String, history: [AssistantTurn]) async throws -> AskAnswer {
+        throw TeylaError.unavailable("Ask Teyla needs the teyla command, which this version of Teyla does not run.")
+    }
 }
 
 /// What the window offers. The full app does everything; the store build offers what the relay can carry
@@ -131,10 +136,12 @@ struct Capabilities: Equatable, Sendable {
     var tools = true
     /// Growth, Money, Operations and Playbook read `teyla console`, which the store build cannot run.
     var console = true
+    /// The Ask Teyla panel: `teyla ask` runs the owner's own `claude` on this Mac, which the store build cannot do.
+    var assistant = true
 
     static let full = Capabilities()
     static let store = Capabilities(closeQuestions: false, chooseHarness: false, notes: false, diagnosis: false,
-                                    editProducts: false, pairPhone: false, spendDetail: false, startupSheet: false, tools: false, console: false)
+                                    editProducts: false, pairPhone: false, spendDetail: false, startupSheet: false, tools: false, console: false, assistant: false)
 
     /// The set for this build.
     static var current: Capabilities {

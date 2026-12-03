@@ -73,6 +73,14 @@ struct MainView: View {
             } detail: {
                 DetailView()
             }
+            #if !STORE
+            .inspector(isPresented: Binding(get: { model.assistantAvailable && model.assistant.presented },
+                                            set: { model.assistant.presented = $0 })) {
+                AssistantPanel()
+                    .environment(model)
+                    .inspectorColumnWidth(min: Space.valueColumn, ideal: Space.sideColumn, max: Space.readingCard)
+            }
+            #endif
             // Every page carries its own title; the toolbar does not say it a second time.
             .toolbar(removing: .title)
             .toolbar {
@@ -89,6 +97,18 @@ struct MainView: View {
                     .help("Refresh now")
                     .disabled(model.isRefreshing)
                 }
+                #if !STORE
+                if model.assistantAvailable {
+                    ToolbarItem(placement: .primaryAction) {
+                        Button {
+                            model.toggleAssistant()
+                        } label: {
+                            Label("Ask Teyla", systemImage: "sparkles")
+                        }
+                        .help("Ask Teyla (⌘J)")
+                    }
+                }
+                #endif
                 ToolbarItem(placement: .primaryAction) {
                     Button {
                         model.openNewTask()

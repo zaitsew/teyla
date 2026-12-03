@@ -16,6 +16,7 @@ The app holds no data of its own. It runs two commands of the Teyla CLI:
 |---|---|
 | `teyla state --json` | One snapshot: the brief, questions, products, running sessions, today's spend. |
 | `teyla answer <id> <text> [--json]` | Delivers an answer to the session behind a question, then marks it done. |
+| `teyla ask --json -- <question>` | Answers from Teyla's state through the owner's `claude`; stdin `{"history": [...]}`; prints `{answer, model, context_chars}`. Panel: admin build only. |
 | `teyla start --json` | The first-run diagnosis and its offers (read-only). |
 | `teyla apply <offer id> --yes` | Makes one offered change, after a backup. |
 | `teyla attention --json` | What is wrong on this Mac's backend now (the Operations page). |
@@ -41,7 +42,7 @@ The window has three states.
 3. **The shell.** A sidebar and the page it points at: Home, Decisions (with the count of decisions waiting on
    you) and Products, then Growth, Money, Operations (with the count of failures that need you) and Playbook below a
    gap, and Settings at the foot (the diagnosis opens from Operations, which stays selected while it shows). The sidebar lists no single product. A product page opens from a card, a row, or the product name on a
-   question. ⌘K opens the command bar from any page.
+   question. ⌘K opens the command bar from any page. ⌘J (and the sparkles button) opens **Ask Teyla**, a trailing panel that runs `teyla ask --json` (the chat so far on stdin) and shows the answer: the admin build only, hidden in the store build, chat kept in memory.
 
 **Home.** A page that scrolls. Top to bottom:
 

@@ -31,6 +31,7 @@ GROUPS: dict[str, list[tuple[str, str]]] = {
         ("note", "Keep a note, linked to a product"),
         ("notes", "List your notes, newest first"),
         ("answer", "Answer a question inside the session that asked it"),
+        ("ask", "Ask about your products and work, answered from Teyla's state"),
         ("say", "Correct a session that is running"),
         ("state", "One snapshot for the Mac app: questions, tasks, products"),
         ("console", "The data behind the app's admin sections"),
