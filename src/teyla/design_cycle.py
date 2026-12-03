@@ -22,6 +22,7 @@ import re
 import shlex
 import subprocess
 import sys
+import time
 import uuid
 
 from . import taste
@@ -672,7 +673,10 @@ def _write_cards(cards: dict) -> None:
 
 def register_card(repo: pathlib.Path, rows: list[dict], r: dict, data: dict) -> None:
     cards = _read_cards()
-    cards[f"{repo}::{r['id']}"] = {"repo": str(repo), "decision": r["id"], "product": repo.name}
+    key = f"{repo}::{r['id']}"
+    old = cards.get(key) or {}
+    cards[key] = {"repo": str(repo), "decision": r["id"], "product": _card_product(repo, r),
+                  "registered": old.get("registered") or time.time()}
     _write_cards(cards)
 
 
@@ -695,15 +699,53 @@ def open_cards() -> list[dict]:
             data = check_options(repo, r["id"])
         except (DesignError, KeyError, OSError):
             continue
-        out.append(card_for(repo, rows, r, data))
+        card = card_for(repo, rows, r, data)
+        card["registered"] = c.get("registered")
+        out.append(card)
     return out
+
+
+def _card_product(repo: pathlib.Path, r: dict) -> str:
+    """The product the decision belongs to: its `product:` key in map.yaml when the registry knows that id,
+    else the repo's product (a repo folder name when the registry does not list it)."""
+    from . import registry
+    want = str(r.get("product") or "").strip().lower()
+    if want and want in registry.load()["product"]:
+        return want
+    return registry.resolve(str(repo))
+
+
+def card_files(repo: pathlib.Path, did: str) -> list[pathlib.Path]:
+    return [p for p in (folder(repo, did) / "card.md", folder(repo, did) / "options.yaml") if p.is_file()]
+
+
+def card_path(repo: pathlib.Path, did: str) -> pathlib.Path:
+    """The file the owner opens to read the card: card.md, else options.yaml, else the decision folder."""
+    files = card_files(repo, did)
+    return files[0] if files else folder(repo, did)
+
+
+def card_time(repo: pathlib.Path, did: str, registered=None) -> float:
+    """When the card last changed: the newest mtime of card.md / options.yaml; else the registration time;
+    else now. The same until a file is edited, so the age grows between scans."""
+    times = []
+    for p in card_files(repo, did):
+        try:
+            times.append(p.stat().st_mtime)
+        except OSError:
+            pass
+    if times:
+        return max(times)
+    return float(registered) if isinstance(registered, (int, float)) else time.time()
 
 
 def card_for(repo: pathlib.Path, rows: list[dict], r: dict, data: dict) -> dict:
     locked = [x["id"] for x in rows if x["status"] in DONE]
-    return {"repo": repo, "product": repo.name, "decision": r["id"], "title": r["title"],
+    raw = r.get("unblocks") or r.get("blocks") or []
+    unblocks = ", ".join(str(x) for x in raw) if isinstance(raw, list) else str(raw)
+    return {"repo": repo, "product": _card_product(repo, r), "decision": r["id"], "title": r["title"],
             "journey": r["journey"], "options": data["options"], "locked": locked,
-            "waiting": needs_met(rows, r)}
+            "waiting": needs_met(rows, r), "unblocks": unblocks.strip(), "cost": r.get("cost") is True}
 
 
 def card_text(c: dict) -> str:

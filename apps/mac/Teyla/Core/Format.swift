@@ -167,7 +167,8 @@ enum SessionLink: Equatable {
 
     init(_ link: String) {
         let text = link.trimmingCharacters(in: .whitespacesAndNewlines)
-        if text.isEmpty {
+        if text.isEmpty || text.range(of: #"<[^<>\s][^<>]*>"#, options: .regularExpression) != nil {
+            // empty, or a template such as `teyla answer <id> <option>`: nothing to open or copy
             self = .none
         } else if text.range(of: #"^[A-Za-z][A-Za-z0-9+.\-]*://\S+$"#, options: .regularExpression) != nil,
                   let url = URL(string: text) {

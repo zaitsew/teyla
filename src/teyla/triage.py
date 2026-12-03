@@ -104,9 +104,26 @@ def _is_permission(row: dict) -> bool:
     return bool(_PERMISSION_RE.search(q)) and not re.search(r"\bor\b", q, re.I) and not _HAZARD_RE.search(text)
 
 
+def _design_marks_cost(ask_id: str) -> bool:
+    from . import design_cycle
+    try:
+        for c in design_cycle.open_cards():
+            if asks.make_id("design", f"{c['repo']}::{c['decision']}", "") == ask_id:
+                return bool(c.get("cost"))
+    except Exception:
+        return False
+    return False
+
+
 def rule(row: dict, known: frozenset = frozenset()) -> dict | None:
     """The triage a rule decides alone, or None when only the model could say. `needs_owner` comes first and
     nothing downstream can overrule it."""
+    if row.get("harness") == asks.DESIGN_HARNESS:
+        # A design card is a decision. Free-text keywords ("price", "arrival") never make it a payment;
+        # only an explicit `cost: true` on the decision in map.yaml does.
+        if _design_marks_cost(str(row.get("id") or "")):
+            return make("owner", "pay", "", "The decision map marks a cost.", "rule")
+        return make("owner", "decide", "", "A design decision waits for your pick.", "rule")
     a = _as_ask(row)
     if asks.needs_owner(a, known):
         text = f"{a.title}\n{a.question}\n{a.context}"

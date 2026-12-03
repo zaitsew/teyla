@@ -104,6 +104,18 @@ def unblocks(a: asks.Ask) -> str:
     return ""
 
 
+def design_unblocks(a: asks.Ask) -> str:
+    """A design card says what it unblocks only when the decision's map entry does; never a guess."""
+    from . import design_cycle
+    repo, _, did = a.session.rpartition("::")
+    try:
+        r = design_cycle.row(design_cycle.load_map(pathlib.Path(repo)), did)
+    except (design_cycle.DesignError, OSError):
+        return ""
+    raw = r.get("unblocks") or r.get("blocks") or []
+    return _cut(", ".join(map(str, raw)) if isinstance(raw, list) else str(raw), UNBLOCKS_WORDS)
+
+
 def score(a: asks.Ask, now: float) -> int:
     s = KIND_WEIGHT.get(a.kind, 2)
     if _RELEASE_SIGNAL.search(_text(a)):
@@ -140,7 +152,7 @@ def ranked(items: list[asks.Ask], now: float, reg: dict | None = None) -> list[d
     out = []
     for i, a in enumerate(open_, 1):
         d = a.to_dict(now)
-        d.update(unblocks=unblocks(a), rank=i, delivery=delivery(a), muted=asks.is_muted(a, reg))
+        d.update(unblocks=design_unblocks(a) if a.harness == asks.DESIGN_HARNESS else unblocks(a), rank=i, delivery=delivery(a), muted=asks.is_muted(a, reg))
         out.append(d)
     return out
 
@@ -1132,6 +1144,8 @@ def apply_model_brief(rows: list[dict], c: dict) -> list[dict]:
     out = []
     for r in first:
         u = mine[r["id"]].get("unblocks")
+        if r.get("harness") == asks.DESIGN_HARNESS:
+            u = r.get("unblocks")        # decision data only: the model does not guess for design cards
         out.append({**r, "unblocks": u if isinstance(u, str) else ""})
     out += [r for r in rows if r["id"] not in mine]
     for n, r in enumerate(out, 1):
