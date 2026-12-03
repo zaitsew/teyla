@@ -53,6 +53,14 @@ def test_context_is_cut_to_the_cap_and_detail_goes_before_products():
     assert data["waiting_for_you"]["count"] == 1    # the head always stays
 
 
+def test_questions_triaged_to_agents_do_not_wait_for_you():
+    st = _state()
+    st["asks"].append({"id": "a3", "product": "p1", "kind": "question", "question": "agent job", "age_s": 5,
+                       "triage": {"bucket": "agent"}})
+    ctx = json.loads(ask.build_context(st))
+    assert [a["question"] for a in ctx["waiting_for_you"]["top"]] == ["Ship v2?"]
+
+
 def test_the_least_important_products_go_last():
     st = _state(30)
     st["portfolio"]["products"][5].update(focus=True, health="off_track", title="Starred")

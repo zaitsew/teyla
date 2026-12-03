@@ -16,7 +16,7 @@ import json
 import shutil
 import sys
 
-from . import net, state
+from . import net, state, triage
 
 # The answer has to weigh the whole portfolio at once (what needs the owner most, where users grow), which is
 # harder than the brief's one-line summary; Haiku is the brief model (state.BRIEF_MODEL), Sonnet answers here.
@@ -102,7 +102,7 @@ def _growth(console: dict | None) -> dict | None:
 def build_context(st: dict, max_chars: int = CONTEXT_MAX_CHARS) -> str:
     """Compact JSON of the snapshot, at most `max_chars`. Over the cap, the detail of every product goes first
     (facts, platforms, what shipped, reasons, metrics); then the least important products."""
-    owner_asks = [a for a in (st.get("asks") or []) if not a.get("muted")]
+    owner_asks = [a for a in (st.get("asks") or []) if not a.get("muted") and triage.counts_for_owner(a)]
     products = sorted((_product_row(p) for p in ((st.get("portfolio") or {}).get("products") or [])), key=_importance)
     head = {
         "generated": st.get("generated"), "summary": (st.get("brief") or {}).get("line"),
