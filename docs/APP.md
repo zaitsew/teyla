@@ -91,7 +91,8 @@ N" (opens to cards; nothing runs until you click "Use default"), "Only you" (`ta
 A card of kind `blocked` is the desktop session's own status summary, not a question it asked: it is labelled "Session status · not asked in the chat" and leads with "Open session"; the written reply is "Reply…", never the prominent button. Such a card only shows in Decisions when the owner reopened it with `teyla asks undo`; by default `teyla asks` closes it as kind `status`.
 
 **All products.** One row per registered product: health, reasons, platforms and PRs, spend. The star is the same
-star as on the product page.
+star as on the product page. The search field (⌘F) filters the rows by plain text: title or id first, then repo, stage, focus,
+platform, next step, reasons and facts; every word must match, and the All / Needs attention segment still applies.
 
 ### Triage and what Teyla closed (optional snapshot fields)
 
@@ -845,7 +846,7 @@ on "Check again". It takes up to half a minute on a loaded Mac, so it never runs
 **Command bar (⌘K, View menu → Command Bar…).** A sheet with a text field over a fixed list: Go to Home, Decisions, All
 products, Growth, Money, Operations, Playbook; Open <product> for each product with a page; New task; Refresh; and the actions currently on the Tools
 page. Matching is plain text (a word that starts a word of the title, then a keyword, then any part of the title or of an
-action's command); no model is asked. The arrow keys move, Return chooses, Escape closes. An action entry shows its exact
+action's command); no model is asked. A product is also found by its repo, stage, focus star or platform ("ios"). The arrow keys move, Return chooses, Escape closes. An action entry shows its exact
 command and "asks before it runs"; choosing it opens that card at its preview or confirm step and never runs it from the
 bar. ⌘N, ⌘0 and the other shortcuts are unchanged.
 

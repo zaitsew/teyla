@@ -82,6 +82,8 @@ struct PortfolioView: View {
     @Environment(AppModel.self) private var model
     @State private var filter: PortfolioFilter = .all
     @State private var showParked = false
+    @State private var query = ""
+    @FocusState private var searchFocused: Bool
 
     var body: some View {
         Page {
@@ -96,6 +98,9 @@ struct PortfolioView: View {
             }
         }
         .navigationTitle("All products")
+        // ⌘F focuses the field; the segment and the parked switch still apply to what the query leaves.
+        .searchable(text: $query, placement: .toolbar, prompt: "Search products")
+        .searchFocused($searchFocused)
     }
 
     private func header(_ portfolio: Portfolio) -> some View {
@@ -120,8 +125,11 @@ struct PortfolioView: View {
 
     @ViewBuilder
     private func rows(_ portfolio: Portfolio) -> some View {
-        let shown = filter.apply(portfolio.products, showParked: showParked)
-        if shown.isEmpty {
+        let shown = ProductSearch.filter(filter.apply(portfolio.products, showParked: showParked), query: query)
+        if !query.trimmingCharacters(in: .whitespaces).isEmpty, shown.isEmpty {
+            Text("No product matches “\(query.trimmingCharacters(in: .whitespaces))”.")
+                .foregroundStyle(Palette.textSecondary)
+        } else if shown.isEmpty {
             EmptyState(symbol: "checkmark.circle",
                        title: filter == .needsAttention ? "Nothing needs attention." : "No products to show.",
                        detail: "")
