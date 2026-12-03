@@ -7,6 +7,12 @@ enum PortfolioFilter: String, CaseIterable, Identifiable, Sendable {
 
     var id: String { rawValue }
     var title: String { self == .all ? "All" : "Needs attention" }
+
+    /// The segment's list. The iPhone's "All" already lists parked products, so `showParked` changes nothing here;
+    /// the Mac's `ProductSearch.visible` calls this name.
+    func apply(_ products: [PortfolioProduct], showParked: Bool) -> [PortfolioProduct] {
+        PortfolioFormat.visible(products, filter: self)
+    }
 }
 
 /// Text and ordering for the Portfolio tab. No UI types here, so the tests can reach it.
