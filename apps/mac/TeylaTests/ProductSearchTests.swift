@@ -79,4 +79,15 @@ final class ProductSearchTests: XCTestCase {
         XCTAssertEqual(CommandBar.filter(entries, query: "ios").first?.id, "product:sample-app")
         XCTAssertEqual(CommandBar.filter(entries, query: "sample-org").first?.id, "product:sample-app")
     }
+
+    func testSearchReachesParkedProducts() {
+        let list = [PortfolioProduct(id: "live", title: "Live"), PortfolioProduct(id: "old", title: "Old", health: "parked")]
+        func ids(_ filter: PortfolioFilter, _ query: String) -> [String] {
+            ProductSearch.visible(list, filter: filter, showParked: false, query: query).map(\.id)
+        }
+        XCTAssertEqual(ids(.all, ""), ["live"])
+        XCTAssertEqual(ids(.all, "old"), ["old"])
+        XCTAssertEqual(ids(.all, "  "), ["live"])
+        XCTAssertEqual(ids(.needsAttention, "old"), [])
+    }
 }

@@ -125,7 +125,7 @@ struct PortfolioView: View {
 
     @ViewBuilder
     private func rows(_ portfolio: Portfolio) -> some View {
-        let shown = ProductSearch.filter(filter.apply(portfolio.products, showParked: showParked), query: query)
+        let shown = ProductSearch.visible(portfolio.products, filter: filter, showParked: showParked, query: query)
         if !query.trimmingCharacters(in: .whitespaces).isEmpty, shown.isEmpty {
             Text("No product matches “\(query.trimmingCharacters(in: .whitespaces))”.")
                 .foregroundStyle(Palette.textSecondary)

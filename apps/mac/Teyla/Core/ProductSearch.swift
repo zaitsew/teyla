@@ -17,6 +17,13 @@ enum ProductSearch {
         return scored.sorted { ($0.score, $0.index) < ($1.score, $1.index) }.map(\.product)
     }
 
+    /// What the Products page lists: the segment and the parked switch, then the query. A non-empty query also searches
+    /// parked products, so a search never answers "no match" for a product the owner parked.
+    static func visible(_ products: [PortfolioProduct], filter: PortfolioFilter, showParked: Bool, query: String) -> [PortfolioProduct] {
+        let searching = !query.trimmingCharacters(in: .whitespaces).isEmpty
+        return Self.filter(filter.apply(products, showParked: showParked || searching), query: query)
+    }
+
     /// The words the command bar finds a product by, besides its name: repo, stage, focus and platforms.
     static func keywords(_ product: PortfolioProduct) -> [String] {
         var out = [product.id, product.repo, product.stage]
