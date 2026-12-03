@@ -5,3 +5,10 @@
 [train.ios]
 state = "closed"
 base = "e8ca6ff8a5c54a9e5de9b755a2462efeb455066e"
+
+[[override]]
+platform = "ios"
+date = 2026-12-03
+ref = "session chat 2026-12-03"
+summary = "Owner chose to port product search and Ask Teyla to iOS now, skipping the gate"
+expires = 2026-12-06
