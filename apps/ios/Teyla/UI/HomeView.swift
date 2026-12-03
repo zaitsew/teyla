@@ -199,6 +199,7 @@ struct SentFromPhone: View {
         case .close: return "Close \u{00B7} \(action.label)"
         case .reopen: return "Reopen \u{00B7} \(action.label)"
         case .activity: return "+1 \u{00B7} \(action.label)"
+        case .ask: return "Ask Teyla"
         }
     }
 }

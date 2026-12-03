@@ -18,7 +18,7 @@ final class PhoneAssistantTests: XCTestCase {
         let decoded = try decode(payload)
         XCTAssertEqual(decoded.question, "Where do users grow?")
         XCTAssertEqual(decoded.history.count, 10)
-        XCTAssertEqual(decoded.history.first?["role"], "assistant")      // turn 4 of 14 is the oldest kept
+        XCTAssertEqual(decoded.history.first?["role"], "user")           // turn 4 of 14 (index 4) is the oldest kept
     }
 
     func testTheQuestionIsCutAtTwoThousandCharacters() throws {
@@ -32,11 +32,12 @@ final class PhoneAssistantTests: XCTestCase {
         let kept = PhoneAssistant.history(history)
         XCTAssertEqual(kept.count, 6)
         XCTAssertEqual(kept.last?.id, history.last?.id)
-        XCTAssertLessThanOrEqual(kept.map { $0.text.unicodeScalars.count }.reduce(0, +), PhoneAssistant.maxHistoryChars)
+        let total = kept.reduce(0) { $0 + $1.text.unicodeScalars.count }
+        XCTAssertLessThanOrEqual(total, PhoneAssistant.maxHistoryChars)
     }
 
     func testEscapesInLongAnswersNeverPushThePayloadOverTheCap() throws {
-        let quotes = (0..<10).map { AssistantTurn(role: .assistant, text: String(repeating: "\"", count: 1_200)) }
+        let quotes = (0..<10).map { _ in AssistantTurn(role: .assistant, text: String(repeating: "\"", count: 1_200)) }
         let payload = try PhoneAssistant.payload(question: "ok", history: quotes)
         XCTAssertLessThanOrEqual(payload.unicodeScalars.count, PhoneAssistant.maxPayloadChars)
     }
