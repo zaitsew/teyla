@@ -233,6 +233,11 @@ struct Ask: Decodable, Equatable, Identifiable, Sendable {
     var options: [String]
     var archived: Bool
     var link: String
+    /// A design decision card (`teyla design options`): its link is the card file, not a session.
+    var isDesignCard: Bool { harness == "teyla-design" }
+    var linkButtonTitle: String { isDesignCard ? "Open card" : "Open session" }
+    /// A button shows only for a real URL or a resume command, never for an empty link or a template.
+    var hasOpenableLink: Bool { SessionLink(link) != .none }
     var pr: String
     var harness: String
     var status: String

@@ -698,3 +698,77 @@ def test_a_long_card_md_stops_options_before_it_scaffolds_options_yaml(repo, cap
     (d / "card.md").write_text(" ".join(["word"] * 250) + "\n", encoding="utf-8")
     assert run(["options", str(repo), "jobs"], capsys)[0] == 0
     assert (d / "options.yaml").is_file()
+
+
+# --- the card tells the truth: age, product, link, unblocks ------------------------------------------
+
+def _collect():
+    return [a for a in asks.collect(now=asks._now(), st={"done": {}, "snoozed": {}, "undone": {}})
+            if a.harness == asks.DESIGN_HARNESS]
+
+
+def _set_map_key(repo, key, value):
+    rows = dc.load_map(repo)
+    for r in rows:
+        if r["id"] == "bottom-bar":
+            r[key] = value
+    m = dc.map_path(repo)
+    m.write_text(taste.dumps({"decisions": rows}), encoding="utf-8")
+
+
+def test_card_age_comes_from_the_files_and_is_stable(card):
+    import os
+    old = 1_700_000_000
+    for f in dc.card_files(card, "bottom-bar"):
+        os.utime(f, (old, old))
+    a1 = _collect()[0]
+    a2 = _collect()[0]
+    assert a1.when == a2.when == old
+    assert a1.to_dict(old + 5000)["age_s"] == 5000
+
+
+def test_card_age_falls_back_to_registration_then_now(card):
+    for f in dc.card_files(card, "bottom-bar"):
+        f.unlink()
+    assert dc.card_time(card, "bottom-bar", 1234.0) == 1234.0
+    assert abs(dc.card_time(card, "bottom-bar") - __import__("time").time()) < 5
+
+
+def test_product_comes_from_the_map_key_else_the_repo(card, tmp_path):
+    from teyla import registry
+    registry.path().write_text('[product.finca]\nname = "Finca"\nrepos = []\npaths = []\n', encoding="utf-8")
+    assert _collect()[0].product != "finca"
+    _set_map_key(card, "product", "finca")
+    assert _collect()[0].product == "finca"
+    _set_map_key(card, "product", "not-a-product")
+    assert _collect()[0].product == registry.resolve(str(card))
+
+
+def test_card_link_is_a_file_url_never_a_template(card):
+    a = _collect()[0]
+    assert a.link.startswith("file://") and "<" not in a.link
+    assert a.link.endswith("options.yaml")
+    (dc.folder(card, "bottom-bar") / "card.md").write_text("Short card.\n", encoding="utf-8")
+    assert _collect()[0].link.endswith("card.md")
+
+
+def test_design_cards_take_unblocks_from_the_map_only(card):
+    from teyla import state
+    a = _collect()[0]
+    assert state.ranked([a], asks._now())[0]["unblocks"] == ""
+    _set_map_key(card, "unblocks", ["add flow"])
+    assert state.ranked([_collect()[0]], asks._now())[0]["unblocks"] == "add flow"
+    rows = [dict(state.ranked([_collect()[0]], asks._now())[0])]
+    c = {"items": [{"id": rows[0]["id"], "rank": 1, "unblocks": "Wine Cave build"}]}
+    assert state.apply_model_brief(rows, c)[0]["unblocks"] == "add flow"
+
+
+def test_a_design_card_is_decide_never_pay_from_keywords(card):
+    from teyla import triage
+    a = _collect()[0]
+    a.question = a.question + " Compare the price and arrival of each option."
+    row = a.to_dict(asks._now())
+    t = triage.rule(row)
+    assert t["action"] == "decide" and t["bucket"] == "owner"
+    _set_map_key(card, "cost", True)
+    assert triage.rule(a.to_dict(asks._now()))["action"] == "pay"

@@ -126,6 +126,9 @@ final class AnswerAndLinkTests: XCTestCase {
         XCTAssertEqual(SessionLink("claude --resume abc-123"), .command("claude --resume abc-123"))
         XCTAssertEqual(SessionLink("  "), .none)
         XCTAssertEqual(SessionLink(""), .none)
+        XCTAssertEqual(SessionLink("teyla answer <id> <option> <your reason>"), .none)
+        XCTAssertEqual(SessionLink("file:///Users/x/Design/decisions/03/card.md"),
+                       .url(URL(string: "file:///Users/x/Design/decisions/03/card.md")!))
     }
 }
 

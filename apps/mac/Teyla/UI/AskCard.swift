@@ -41,8 +41,8 @@ struct AskCard: View {
                 Button(older ? Self.closeLabel : "Mark done") { model.markDone(ask) }
                 Divider()
             }
-            Button("Open session") { model.openSession(ask.link, noteKey: ask.id) }
-                .disabled(ask.link.isEmpty)
+            Button(ask.linkButtonTitle) { model.openSession(ask.link, noteKey: ask.id) }
+                .disabled(!ask.hasOpenableLink)
             Button("Copy question") { model.copyQuestion(ask) }
         }
         .onChange(of: status) { _, new in
@@ -154,9 +154,9 @@ struct AskCard: View {
         VStack(alignment: .leading, spacing: Space.m) {
             FlowLayout(spacing: Space.s) {
                 if ask.isStatusSummary {
-                    Button("Open session") { model.openSession(ask.link, noteKey: ask.id) }
+                    Button(ask.linkButtonTitle) { model.openSession(ask.link, noteKey: ask.id) }
                         .buttonStyle(.borderedProminent)
-                        .disabled(ask.link.isEmpty)
+                        .disabled(!ask.hasOpenableLink)
                 }
                 if let proposed = ask.proposedAnswer, ask.canUseProposedAnswer, !composing {
                     if ask.isStatusSummary {
@@ -240,9 +240,9 @@ struct AskCard: View {
                 .fixedSize(horizontal: false, vertical: true)
                 .textSelection(.enabled)
             HStack(spacing: Space.s) {
-                Button("Open session") { model.openSession(ask.link, noteKey: ask.id) }
+                Button(ask.linkButtonTitle) { model.openSession(ask.link, noteKey: ask.id) }
                     .buttonStyle(.borderedProminent)
-                    .disabled(ask.link.isEmpty)
+                    .disabled(!ask.hasOpenableLink)
                 Button("Back") { model.dismissError(ask) }
                     .buttonStyle(.bordered)
             }

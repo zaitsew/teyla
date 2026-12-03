@@ -712,11 +712,13 @@ def collect_design_cards() -> list[Ask]:
     out = []
     for c in design_cycle.open_cards():
         ref = f"{c['repo']}::{c['decision']}"
-        out.append(Ask(id=make_id("design", ref, ""), kind="question", product=registry.resolve(str(c["repo"])),
+        repo = pathlib.Path(str(c["repo"]))
+        out.append(Ask(id=make_id("design", ref, ""), kind="question", product=c["product"],
                        title=clip(f"Design decision: {c['title']}", TITLE_MAX),
                        question=clip(design_cycle.card_text(c), QUESTION_MAX), context="",
-                       options=design_cycle.card_chips(c), when=_now(), archived=False,
-                       link="teyla answer <id> <option> <your reason>", pr="", harness=DESIGN_HARNESS, session=ref))
+                       options=design_cycle.card_chips(c),
+                       when=design_cycle.card_time(repo, c["decision"], c.get("registered")), archived=False,
+                       link=design_cycle.card_path(repo, c["decision"]).as_uri(), pr="", harness=DESIGN_HARNESS, session=ref))
     return out
 
 
