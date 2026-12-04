@@ -2,6 +2,16 @@
 
 ## Unreleased
 
+### Added
+
+- **Mac sidebar search and Ask Teyla.** Search (Cmd-K) and Ask Teyla (Cmd-J) sit above the pages (#635).
+- **Decisions page redesigned with keys.** Master-detail view you can drive from the keyboard (#636).
+- **Structured decision text and source.** `teyla asks --json` and `state --json` give each ask a headline, choices, source and hint (#637).
+
+### Fixed
+
+- **Design cards have a working "Open card" link** in the Mac app (#631).
+
 ## 0.66.1 — 2026-12-03
 
 ### Fixed
