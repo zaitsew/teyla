@@ -3,9 +3,9 @@
 # primary build. train.<platform>: closed | queued | open. override: the owner's explicit "now, skip the gate".
 
 [candidate]
-build = "0.66.0 (9)"
-commit = "bcc377f4"
-delivered = 2026-12-03
+build = "0.66.2 (10)"
+commit = "feb355c0123dd7bcb2c64810f2613516f353bded"
+delivered = 2026-12-04
 to = "owner"
 
 [train.ios]
