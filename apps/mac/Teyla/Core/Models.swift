@@ -221,6 +221,89 @@ struct Totals: Decodable, Equatable, Sendable {
     }
 }
 
+/// One row of what a decision's options mean: "You do", "It changes", "Evidence".
+struct AskDetail: Decodable, Equatable, Sendable {
+    var label: String
+    var text: String
+
+    init(label: String, text: String) {
+        self.label = label
+        self.text = text
+    }
+
+    enum CodingKeys: String, CodingKey { case label, text }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        label = c.lenient(.label, "")
+        text = c.lenient(.text, "")
+    }
+}
+
+/// One answer to pick (`asks[].choices`): a title, one line of what it means, the cost, and the details that open under it.
+struct AskChoice: Decodable, Equatable, Identifiable, Sendable {
+    var id: String
+    var title: String
+    var summary: String
+    var recommended: Bool
+    var cost: String
+    var details: [AskDetail]
+
+    enum CodingKeys: String, CodingKey { case id, title, summary, recommended, cost, details }
+
+    init(id: String, title: String, summary: String = "", recommended: Bool = false, cost: String = "", details: [AskDetail] = []) {
+        self.id = id
+        self.title = title
+        self.summary = summary
+        self.recommended = recommended
+        self.cost = cost
+        self.details = details
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        title = c.lenient(.title, "")
+        // A choice with no id is still a row: its title names it.
+        let given: String = c.lenient(.id, "")
+        id = given.isEmpty ? title : given
+        summary = c.lenient(.summary, "")
+        recommended = c.lenient(.recommended, false)
+        cost = c.lenient(.cost, "")
+        let rows: [LossyBox<AskDetail>] = c.lenient(.details, [])
+        details = rows.compactMap(\.value)
+    }
+}
+
+/// Where a question came from (`asks[].source`): `design-card`, `claude-desktop`, `claude-code`, `codex`, `reminder`, `gate`
+/// or `other`; the words that name it; when it was written; and the label of its Open button (nil: nothing to open).
+struct AskSource: Decodable, Equatable, Sendable {
+    var kind: String
+    var label: String
+    var writtenAt: String
+    var openLabel: String?
+
+    enum CodingKeys: String, CodingKey {
+        case kind, label
+        case writtenAt = "written_at"
+        case openLabel = "open_label"
+    }
+
+    init(kind: String = "other", label: String = "", writtenAt: String = "", openLabel: String? = nil) {
+        self.kind = kind
+        self.label = label
+        self.writtenAt = writtenAt
+        self.openLabel = openLabel
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        kind = c.lenient(.kind, "other")
+        label = c.lenient(.label, "")
+        writtenAt = c.lenient(.writtenAt, "")
+        openLabel = c.optional(.openLabel)
+    }
+}
+
 struct Ask: Decodable, Equatable, Identifiable, Sendable {
     var id: String
     var kind: String
@@ -249,10 +332,18 @@ struct Ask: Decodable, Equatable, Identifiable, Sendable {
     var delivery: String
     /// Who should handle it and what Teyla proposes; nil from a CLI that does not triage.
     var triage: Triage?
+    /// Later CLI, all optional: a plain question of at most 15 words, the answers as rows, where it came from, a hint
+    /// (the card's two-minute test), and whether the owner muted it. The page falls back to the fields above.
+    var headline: String = ""
+    var choices: [AskChoice] = []
+    var source: AskSource?
+    var hint: String = ""
+    var muted: Bool = false
 
     enum CodingKeys: String, CodingKey {
         case id, kind, product, title, question, context, options, archived, link, pr
         case harness, status, ts, unblocks, rank, delivery, triage
+        case headline, choices, source, hint, muted
         case ageSeconds = "age_s"
     }
 
@@ -299,6 +390,12 @@ struct Ask: Decodable, Equatable, Identifiable, Sendable {
         rank = c.lenient(.rank, 0)
         delivery = c.lenient(.delivery, "")
         triage = c.optional(.triage)
+        headline = c.lenient(.headline, "")
+        let rows: [LossyBox<AskChoice>] = c.lenient(.choices, [])
+        choices = rows.compactMap(\.value)
+        source = c.optional(.source)
+        hint = c.lenient(.hint, "")
+        muted = c.lenient(.muted, false)
     }
 }
 

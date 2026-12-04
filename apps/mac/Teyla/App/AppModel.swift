@@ -837,6 +837,13 @@ final class AppModel {
         assistant.toggle()
     }
 
+    /// "Ask about this": opens the panel with the question in the field, not sent.
+    func askAbout(_ question: String) {
+        guard assistantAvailable else { return }
+        showMainWindow()
+        assistant.prefill(question)
+    }
+
     /// Opens the new-task sheet (⌘N, the toolbar, the menu bar).
     func openNewTask() {
         showMainWindow()

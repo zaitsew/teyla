@@ -89,6 +89,9 @@ enum Space {
     static let previewMax: CGFloat = 180
     /// The height of a 24-hour line on Operations.
     static let seriesHeight: CGFloat = 56
+    /// The Decisions list: as wide as this, and no narrower than the minimum when the window is small.
+    static let decisionsListMax: CGFloat = 400
+    static let decisionsListMin: CGFloat = 280
     /// The sidebar: Home, Decisions, Products, the four admin sections and Settings.
     static let sidebarMin: CGFloat = 190
     static let sidebarIdeal: CGFloat = 220

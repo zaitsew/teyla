@@ -1,29 +1,25 @@
 import SwiftUI
 
-/// Decisions: every question that waits on the owner, then what agents handle, the tasks only the owner can do,
+/// Decisions: the questions that wait on the owner as master and detail (`DecisionsSplit`), and under the selected one what agents handle, the tasks only the owner can do,
 /// notes and what got done. With triage the questions are grouped Pay, Decide, Do; without it they are one ranked list.
 struct DecisionsView: View {
     @Environment(AppModel.self) private var model
 
     var body: some View {
-        ScrollViewReader { reader in
-            Page(maxWidth: Space.readingPage) {
-                header
-                if model.snapshot == nil {
+        Group {
+            if model.snapshot == nil {
+                Page(maxWidth: Space.readingPage) {
+                    header
                     SnapshotEmptyView()
-                } else {
-                    questions
-                    CloseSuggestions()
-                    AgentsFold()
-                    OnlyYou()
-                    if model.capabilities.notes { NotesSection() }
-                    DoneFold()
                 }
-            }
-            // `initial`: a notification opened from Home sets the focus before this page exists.
-            .onChange(of: model.focusedAskID, initial: true) { _, id in
-                guard let id else { return }
-                withAnimation(.easeOut(duration: 0.25)) { reader.scrollTo(id, anchor: .top) }
+            } else if model.ownerAsks.isEmpty {
+                // Nothing waits: the same empty page as before, with the rest of what Decisions holds below it.
+                Page(maxWidth: Space.readingPage) {
+                    header
+                    DecisionsExtras()
+                }
+            } else {
+                DecisionsSplit(asks: model.ownerAsks)
             }
         }
         .navigationTitle("Decisions")
@@ -32,40 +28,21 @@ struct DecisionsView: View {
     private var header: some View {
         PageHeader(title: "Decisions", context: model.snapshot == nil ? "" : Decisions.summary(count: model.ownerAsks.count))
     }
+}
 
-    @ViewBuilder private var questions: some View {
-        let owner = model.ownerAsks
-        let asks = AskFold.partition(owner) { model.age(of: $0) }
+/// Everything else Decisions holds: what Teyla suggests closing, what agents can settle, the tasks only the owner can do,
+/// notes and what got done. Under the selected decision, or under the empty page.
+struct DecisionsExtras: View {
+    @Environment(AppModel.self) private var model
+
+    var body: some View {
         VStack(alignment: .leading, spacing: Space.xl) {
-            if Decisions.hasTriage(model.visibleAsks) {
-                ForEach(Decisions.grouped(asks.fresh)) { group in
-                    VStack(alignment: .leading, spacing: Space.m) {
-                        SectionHeader(title: group.kind.title, count: group.asks.count)
-                        ForEach(group.asks) { ask in
-                            AskCard(ask: ask)
-                                .transition(.opacity.combined(with: .scale(scale: 0.97)))
-                        }
-                    }
-                }
-            } else if !asks.fresh.isEmpty {
-                VStack(alignment: .leading, spacing: Space.m) {
-                    SectionHeader(title: "Needs you — ordered by what it unblocks")
-                    ForEach(asks.fresh) { ask in
-                        AskCard(ask: ask)
-                            .transition(.opacity.combined(with: .scale(scale: 0.97)))
-                    }
-                }
-            }
-            if !asks.older.isEmpty {
-                OlderGroup(count: asks.older.count, revealsFocus: asks.older.contains { $0.id == model.focusedAskID }) {
-                    ForEach(asks.older) { ask in
-                        AskCard(ask: ask, older: true)
-                            .transition(.opacity.combined(with: .scale(scale: 0.97)))
-                    }
-                }
-            }
+            CloseSuggestions()
+            AgentsFold()
+            OnlyYou()
+            if model.capabilities.notes { NotesSection() }
+            DoneFold()
         }
-        .animation(.easeOut(duration: 0.25), value: owner.map(\.id))
     }
 }
 
