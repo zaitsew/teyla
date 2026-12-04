@@ -1370,7 +1370,7 @@ def wait(kind: str, conf: dict | None = None, timeout_s: float | None = None, po
          snap_fn: Callable[[], Snapshot | None] | None = None, out=None, err=None,
          trend_fn: Callable[[Snapshot], Trend | None] | None = None, cwd: str | None = None,
          priority: bool = False, wall: Callable[[], float] | None = None,
-         alive: Callable[[int], bool] | None = None, queue: bool = True) -> int:
+         alive: Callable[[int], bool] | None = None, queue: bool = True, build_dir: str | None = None) -> int:
     """Poll `snap_fn` + `admit` until allowed (0) or `timeout_s` (default `guard.wait_timeout_s`) runs
     out (3, the last refusal printed to `out`). One progress line per minute at most, to `err`.
     A snapshot that fails lets the work through (0).
@@ -1389,17 +1389,17 @@ def wait(kind: str, conf: dict | None = None, timeout_s: float | None = None, po
     try:
         with _term_as_exit():
             return _wait_loop(kind, conf, timeout, poll_s, clock, sleeper, snap_fn, out, err, trend_fn, cwd,
-                              ticket, wall, alive)
+                              ticket, wall, alive, build_dir)
     finally:
         drop_ticket(ticket)
 
 
-def _wait_loop(kind, conf, timeout, poll_s, clock, sleeper, snap_fn, out, err, trend_fn, cwd, ticket, wall, alive) -> int:
+def _wait_loop(kind, conf, timeout, poll_s, clock, sleeper, snap_fn, out, err, trend_fn, cwd, ticket, wall, alive, build_dir=None) -> int:
     start = clock()
     last_progress: float | None = None
     last_bad: tuple[str, float] | None = None      # (level, time) of the last bad verdict this wait logged
     while True:
-        refused = volume_refusal(kind)      # the drive can leave while the wait goes on
+        refused = volume_refusal(kind, build_dir=build_dir)      # the drive can leave while the wait goes on
         if refused:
             print(refused, file=out)
             return EXIT_REFUSED
@@ -2126,7 +2126,7 @@ def _guard_cwd(arg: str | None) -> str | None:
     return os.path.realpath(os.path.expanduser(arg))
 
 
-def volume_refusal(kind: str, cfg: dict | None = None) -> str:
+def volume_refusal(kind: str, cfg: dict | None = None, build_dir: str | None = None) -> str:
     """The refusal text when a path `kind` needs is a link into an external volume that is not attached
     (`[storage] volumes`), else "". It is not a load verdict and it does not clear with time, so `--wait`
     does not poll on it. The refusal is logged like any other decision. Never raises: a failure here lets the
@@ -2135,7 +2135,7 @@ def volume_refusal(kind: str, cfg: dict | None = None) -> str:
         return ""
     try:
         from . import volumes
-        msg = volumes.refusal(kind, cfg)
+        msg = volumes.refusal(kind, cfg, build_dir=build_dir)
     except Exception:
         return ""
     if msg:
@@ -2164,7 +2164,7 @@ def cmd_load(args, run: Runner = run_system) -> int:
         print(render_replay(replay(read_records(since=since), conf)))
         return 0
     if args.admit:
-        refused = volume_refusal(args.admit)
+        refused = volume_refusal(args.admit, build_dir=getattr(args, "build_dir", None))
         if refused:
             print(refused)
             return EXIT_REFUSED
@@ -2184,7 +2184,8 @@ def cmd_load(args, run: Runner = run_system) -> int:
     if args.wait:
         if not enabled(conf):
             return 0
-        return wait(args.kind, conf, args.timeout, cwd=_guard_cwd(args.cwd), priority=getattr(args, "priority", False))
+        return wait(args.kind, conf, args.timeout, cwd=_guard_cwd(args.cwd), priority=getattr(args, "priority", False),
+                    build_dir=getattr(args, "build_dir", None))
     snap = safe_snapshot(run)
     if snap is None:
         print("teyla load: could not read the process table (ps failed); load unknown", file=sys.stderr)
@@ -2233,6 +2234,8 @@ def register(sp):
     q.add_argument("--threads", action="store_true", help="summarise ~/.teyla/load-threads.tsv: at CRITICAL and WORSENING samples, which category (sim, compile, java, tests, node, python, other) held the runnable threads")
     q.add_argument("--days", type=float, default=7, metavar="N", help="--replay/--threads: how many days back (default 7)")
     q.add_argument("--day", metavar="YYYY-MM-DD", help="--replay: one line per change of state on that day, instead of the table")
+    q.add_argument("--build-dir", default=None, metavar="DIR", help="--admit/--wait, kind build: this build writes only to DIR "
+                   "(xcodebuild -derivedDataPath, swift build/test .build): the default DerivedData, Android SDK and Gradle links are not required; DIR itself must not be on a missing drive")
     q.add_argument("--timeout", type=float, default=None, metavar="S", help="--wait: give up after S seconds (default guard.wait_timeout_s)")
     q.add_argument("--cwd", default=None, metavar="DIR", help="--admit/--wait: where the work runs (default: here); the settle lease"
                    " does not hold the git worktree that took it. The hook passes the command's cd target; empty = unknown")

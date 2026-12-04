@@ -226,13 +226,40 @@ def links(cfg: dict | None = None, root: pathlib.Path | None = None, remember: b
     return out
 
 
-def broken(cfg: dict | None = None, kind: str | None = None, root: pathlib.Path | None = None) -> list[Link]:
+BUILD_DIR_SKIPS = ("Xcode DerivedData", "Android SDK", "Gradle caches", "Gradle wrapper")
+
+
+def build_dir_problem(path: str, cfg: dict | None = None) -> str:
+    """Why `path`, the one folder an opted-in build writes to (`--build-dir`), cannot be used: it is, or sits
+    under, a dangling link or a folder of a drive that is not there. "" when it is fine, or when it does not
+    exist yet on the internal disk (the build creates it). Reads only; never creates or removes anything."""
+    p = os.path.expanduser(path)
+    if not os.path.isabs(p):
+        p = os.path.join(os.getcwd(), p)          # no normpath: `..` after a dangling link must still hit the link
+    parts = p.split(os.sep)
+    for i in range(2, len(parts) + 1):
+        cand = os.sep.join(parts[:i])
+        if os.path.islink(cand) and not os.path.exists(cand):
+            return f"{_short(cand)} is a link to {_target(cand)}, which is missing"
+        if i == 3 and parts[1] == "Volumes":
+            if not attached(cand):                  # missing, or a stub folder an agent made on the internal disk
+                return f"{cand} is on a drive that is not attached"
+        if not os.path.lexists(cand):
+            break
+    for v in configured(cfg):
+        if _inside(p, v) and not attached(v):
+            return f"{v} is not attached"
+    return ""
+
+
+def broken(cfg: dict | None = None, kind: str | None = None, root: pathlib.Path | None = None,
+           skip: tuple = ()) -> list[Link]:
     """The links whose tool would refill the internal disk, and so block work: dangling ones, and remembered
     ones with nothing at the path any more. A real folder where a link was is a warning, never a block: it is
     also what retiring the drive looks like. With `kind`, only those a `teyla load --kind <kind>` needs."""
     return [l for l in links(cfg, root=root, remember=True)
             if (l.status == DANGLING or (l.status == REPLACED and not os.path.lexists(l.path)))
-            and (kind is None or kind in l.kinds)]
+            and (kind is None or kind in l.kinds) and l.name not in skip]
 
 
 def volume_rows(cfg: dict | None = None, root: pathlib.Path | None = None) -> list[dict]:
@@ -382,9 +409,18 @@ def problems(cfg: dict | None = None, root: pathlib.Path | None = None, with_adv
     return out
 
 
-def refusal(kind: str, cfg: dict | None = None, root: pathlib.Path | None = None) -> str:
-    """The message that refuses `teyla load --admit <kind>`, or "" when the paths that kind needs are fine."""
-    bad = broken(cfg, kind, root)
+def refusal(kind: str, cfg: dict | None = None, root: pathlib.Path | None = None,
+            build_dir: str | None = None) -> str:
+    """The message that refuses `teyla load --admit <kind>`, or "" when the paths that kind needs are fine.
+    `build_dir` (`--build-dir`, kind build only): the build writes only there, so DerivedData, the Android SDK
+    and the Gradle links are not needed; the folder itself must not be on a missing drive."""
+    opt = bool(build_dir) and kind == "build"
+    if opt:
+        why = build_dir_problem(build_dir, cfg)
+        if why:
+            return (f"teyla guard: build refused — --build-dir {build_dir}: {why}.\n"
+                    f"{DO_NOT}. Pick a folder on the internal disk or attach the drive.")
+    bad = broken(cfg, kind, root, BUILD_DIR_SKIPS if opt else ())
     if not bad:
         return ""
     vols = sorted({l.volume for l in bad})
@@ -393,6 +429,9 @@ def refusal(kind: str, cfg: dict | None = None, root: pathlib.Path | None = None
              f"{DO_NOT}: the build would refill it. Attach the drive and retry."]
     lines.append("Not using the drive any more: replace each link with a real folder yourself "
                  "(and remove the drive from [storage] volumes if you listed it).")
+    if kind == "build":
+        lines.append("A build that writes only to one folder (xcodebuild -derivedDataPath, swift build, swift test) "
+                     "passes it: teyla load --kind build --build-dir <folder>.")
     return "\n".join(lines)
 
 

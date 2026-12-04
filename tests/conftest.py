@@ -59,6 +59,16 @@ def _no_real_claude_agents(monkeypatch):
 
 
 @pytest.fixture(autouse=True)
+def _guard_tests_ignore_the_real_drive_links(request, tmp_path, monkeypatch):
+    """The guard's volume check reads ~/Library/... links. With the external drive detached those dangle and
+    every admission test in these modules failed. They get an empty home; tests that need links set HOME."""
+    if request.module.__name__.rpartition(".")[2] in ("test_load", "test_guard_queue"):
+        empty = tmp_path / "guard-empty-home"
+        empty.mkdir()
+        monkeypatch.setenv("HOME", str(empty))
+
+
+@pytest.fixture(autouse=True)
 def _no_real_footprints(monkeypatch):
     """`load.snapshot` reads each pid's footprint from the kernel; the suite's fake `ps` rows carry pids that
     belong to real processes here. Tests that exercise the provider pass their own or call native_footprints."""

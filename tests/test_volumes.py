@@ -332,7 +332,7 @@ def test_load_admit_exits_2_with_the_reason_and_logs_it(world, monkeypatch, caps
 def test_a_wait_notices_a_drive_that_leaves_mid_wait(world, monkeypatch, capsys):
     monkeypatch.setattr(load, "decisions_path", lambda: world.tmp / "decisions.tsv")
     refusals = iter(["", "teyla guard: build refused — gone"])
-    monkeypatch.setattr(load, "volume_refusal", lambda kind, cfg=None: next(refusals))
+    monkeypatch.setattr(load, "volume_refusal", lambda kind, cfg=None, **k: next(refusals))
     busy = load.Decision(False, "teyla guard: build refused — busy", "BUSY", "busy")
     monkeypatch.setattr(load, "decide_leased", lambda *a, **k: busy)
     clock = iter(range(0, 1000, 20))
@@ -437,3 +437,59 @@ def test_hook_flags_a_replaced_path_while_the_drive_is_gone(world):
     p.mkdir(parents=True)                                          # a real folder where the link was
     assert "not attached" in _hook(world.home, f"{world.gone}\t{p}\treplaced\n")
     assert "not attached" not in _hook(world.home, f"{world.drive}\t{p}\treplaced\n")
+
+
+# --- --build-dir ----------------------------------------------------------------------------------------
+
+def _all_four_dangle(world):
+    link(world.home, DERIVED, world.gone / "DerivedData")
+    link(world.home, "Library/Android/sdk", world.gone / "sdk")
+    link(world.home, GRADLE, world.gone / "caches")
+    link(world.home, ".gradle/wrapper", world.gone / "wrapper")
+
+
+def test_build_dir_default_still_needs_all_four(world):
+    _all_four_dangle(world)
+    msg = volumes.refusal("build", config.load())
+    assert all(x in msg for x in (DERIVED, "Library/Android/sdk", GRADLE, ".gradle/wrapper"))
+    assert "--build-dir" in msg
+
+
+def test_build_dir_on_the_internal_disk_skips_the_four(world):
+    _all_four_dangle(world)
+    for d in (world.tmp / "dd", world.tmp / "repo" / ".build"):
+        assert volumes.refusal("build", config.load(), build_dir=str(d)) == ""
+    assert not os.path.lexists(world.gone)
+
+
+def test_build_dir_on_a_missing_volume_or_dangling_link_is_refused(world):
+    _all_four_dangle(world)
+    assert "not attached" in volumes.refusal("build", config.load(), build_dir="/Volumes/NoSuchDrive-xyz/dd")
+    dl = world.tmp / "dl"
+    dl.symlink_to(world.gone / "x")
+    assert "missing" in volumes.refusal("build", config.load(), build_dir=str(dl / "sub"))
+    cfg = world.configure(volumes_=[str(world.gone)])
+    assert "not attached" in volumes.refusal("build", cfg, build_dir=str(world.gone / "dd"))
+
+
+def test_build_dir_never_loosens_sim(world):
+    link(world.home, SIMS, world.gone / "Devices")
+    assert volumes.refusal("sim", config.load(), build_dir=str(world.tmp / "dd")) != ""
+
+
+def test_build_dir_keeps_the_other_guard_rules(world, monkeypatch, capsys):
+    _all_four_dangle(world)
+    monkeypatch.setattr(load, "decisions_path", lambda: world.tmp / "decisions.tsv")
+    assert load.cmd_load(_args(admit="build", build_dir=str(world.tmp / "dd"))) != 2 or \
+        "volume" not in capsys.readouterr().out
+    called = []
+    monkeypatch.setattr(load, "volume_refusal", lambda kind, cfg=None, build_dir=None: called.append(build_dir) or "")
+    monkeypatch.setattr(load, "safe_snapshot", lambda run=None: None)
+    load.cmd_load(_args(admit="build", build_dir="/x"))
+    assert called == ["/x"]
+
+
+def test_build_dir_refuses_dotdot_past_a_dangling_link(world):
+    dl = world.tmp / "dl"
+    dl.symlink_to(world.gone / "x")
+    assert "missing" in volumes.refusal("build", config.load(), build_dir=str(dl) + "/../dd")
