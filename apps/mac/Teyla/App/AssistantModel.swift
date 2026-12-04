@@ -21,6 +21,12 @@ final class AssistantModel {
 
     func toggle() { presented.toggle() }
 
+    /// Puts a question in the text field, unsent, and opens the panel: "Ask about this" on a decision.
+    func prefill(_ text: String) {
+        input = text
+        presented = true
+    }
+
     /// Sends the text field, or `question` (a starter).
     func send(_ question: String? = nil) {
         guard !isSending, let text = AssistantLogic.cleanQuestion(question ?? input) else { return }
