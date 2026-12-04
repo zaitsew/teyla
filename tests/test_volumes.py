@@ -487,3 +487,9 @@ def test_build_dir_keeps_the_other_guard_rules(world, monkeypatch, capsys):
     monkeypatch.setattr(load, "safe_snapshot", lambda run=None: None)
     load.cmd_load(_args(admit="build", build_dir="/x"))
     assert called == ["/x"]
+
+
+def test_build_dir_refuses_dotdot_past_a_dangling_link(world):
+    dl = world.tmp / "dl"
+    dl.symlink_to(world.gone / "x")
+    assert "missing" in volumes.refusal("build", config.load(), build_dir=str(dl) + "/../dd")

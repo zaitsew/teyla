@@ -233,15 +233,18 @@ def build_dir_problem(path: str, cfg: dict | None = None) -> str:
     """Why `path`, the one folder an opted-in build writes to (`--build-dir`), cannot be used: it is, or sits
     under, a dangling link or a folder of a drive that is not there. "" when it is fine, or when it does not
     exist yet on the internal disk (the build creates it). Reads only; never creates or removes anything."""
-    p = os.path.abspath(os.path.expanduser(path))
+    p = os.path.expanduser(path)
+    if not os.path.isabs(p):
+        p = os.path.join(os.getcwd(), p)          # no normpath: `..` after a dangling link must still hit the link
     parts = p.split(os.sep)
     for i in range(2, len(parts) + 1):
         cand = os.sep.join(parts[:i])
         if os.path.islink(cand) and not os.path.exists(cand):
             return f"{_short(cand)} is a link to {_target(cand)}, which is missing"
-        if not os.path.lexists(cand):
-            if i >= 3 and parts[1] == "Volumes" and i == 3:
+        if i == 3 and parts[1] == "Volumes":
+            if not attached(cand):                  # missing, or a stub folder an agent made on the internal disk
                 return f"{cand} is on a drive that is not attached"
+        if not os.path.lexists(cand):
             break
     for v in configured(cfg):
         if _inside(p, v) and not attached(v):
