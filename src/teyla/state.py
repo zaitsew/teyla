@@ -48,7 +48,7 @@ import shutil
 import subprocess
 import sys
 
-from . import asks, backlog, config, console, net, portfolio, registry, reviews, triage
+from . import ask_shape, asks, backlog, config, console, net, portfolio, registry, reviews, triage
 from .adapters import claude_code, codex, iter_jsonl, text_of
 from .control import state as control
 
@@ -151,7 +151,7 @@ def ranked(items: list[asks.Ask], now: float, reg: dict | None = None) -> list[d
     open_.sort(key=lambda a: (asks.is_muted(a, reg), -score(a, now), -a.when))
     out = []
     for i, a in enumerate(open_, 1):
-        d = a.to_dict(now)
+        d = a.to_dict(now, reg=reg)
         d.update(unblocks=design_unblocks(a) if a.harness == asks.DESIGN_HARNESS else unblocks(a), rank=i, delivery=delivery(a), muted=asks.is_muted(a, reg))
         out.append(d)
     return out
@@ -872,7 +872,8 @@ BRIEF_SYSTEM = (
     "You write the morning brief for one person who runs several software products. You get their open "
     "questions as JSON and reply with strict JSON only, no prose and no code fence:\n"
     '{"brief": "<one sentence, at most 25 words, plain English, what matters today and why>", '
-    '"items": [{"id": "...", "rank": 1, "unblocks": "<at most 5 words, what an answer unblocks, or empty>"}]}\n'
+    '"items": [{"id": "...", "rank": 1, "unblocks": "<at most 5 words, what an answer unblocks, or empty>", '
+    '"headline": "<the question itself in plain words, at most 15 words, ending with a question mark>"}]}\n'
     "Keep the brief short, about 18 words; count them, and never go over 25. Rules: rank by what an answer unblocks for a person or a release, then by age (older first). Every id "
     "appears once with a unique rank, 1 = first. Never invent facts that are not in the input. Leave "
     "unblocks empty when it is unclear. A question about a small tool or a read-only command does not "
@@ -973,7 +974,9 @@ def validate_brief(reply, ids: set[str]) -> dict | None:
         seen.add(i)
         ranks.add(rank)
         u = it.get("unblocks")
-        items.append({"id": i, "rank": rank, "unblocks": _cut(u, UNBLOCKS_WORDS) if isinstance(u, str) else ""})
+        h = it.get("headline")
+        items.append({"id": i, "rank": rank, "unblocks": _cut(u, UNBLOCKS_WORDS) if isinstance(u, str) else "",
+                      "headline": ask_shape.brief_headline(h) if isinstance(h, str) else ""})
     items.sort(key=lambda x: x["rank"])
     return {"brief": _cut_brief(reply["brief"]), "items": items}
 
@@ -1136,6 +1139,17 @@ def cached_brief(rows: list[dict], now: float, force: bool = False) -> dict | No
     return c if match else None
 
 
+def cached_headlines() -> dict[str, str]:
+    """{ask id: headline} from the cached model brief, whatever set of questions it was written for.
+    A missing or broken cache, or a brief written before headlines existed, gives {}."""
+    try:
+        c = json.loads(_brief_cache().read_text())
+        return {i["id"]: i["headline"] for i in c.get("items", [])
+                if isinstance(i, dict) and isinstance(i.get("headline"), str) and i["headline"].strip()}
+    except (OSError, ValueError, AttributeError, TypeError, KeyError):
+        return {}
+
+
 def apply_model_brief(rows: list[dict], c: dict) -> list[dict]:
     """Rows in the model's order with its `unblocks`; questions the model did not rank keep their
     rule values and follow. Ranks are renumbered 1..n."""
@@ -1146,7 +1160,9 @@ def apply_model_brief(rows: list[dict], c: dict) -> list[dict]:
         u = mine[r["id"]].get("unblocks")
         if r.get("harness") == asks.DESIGN_HARNESS:
             u = r.get("unblocks")        # decision data only: the model does not guess for design cards
-        out.append({**r, "unblocks": u if isinstance(u, str) else ""})
+        row = {**r, "unblocks": u if isinstance(u, str) else ""}
+        ask_shape.refine(row, str(mine[r["id"]].get("headline") or ""))
+        out.append(row)
     out += [r for r in rows if r["id"] not in mine]
     for n, r in enumerate(out, 1):
         r["rank"] = n
@@ -1322,6 +1338,8 @@ def build(now: float | None = None, *, days: int = asks.DEFAULT_DAYS, repos: dic
     ask_store = asks.load_state() if asks_state is None else asks_state
     resolved, duplicates = asks.filtered_counts(items)      # asks closed by a merged PR, or collapsed into a newer one
     pending = apply_triage(rows, reg, ask_store)
+    for r in rows:
+        ask_shape.refine(r, default=str((r.get("triage") or {}).get("default") or ""))
     rows = triage.order(rows)
     owner_rows = [r for r in rows if not r["muted"] and triage.counts_for_owner(r)]
     model = None

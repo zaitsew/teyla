@@ -44,6 +44,24 @@
         "default": "",
         "why": "Offers you a choice.",
         "source": "rule"
+      },
+      "headline": "Which font should the shop use?",
+      "hint": null,
+      "choices": [
+        {
+          "id": "serif",
+          "title": "Serif",
+          "summary": null,
+          "recommended": true,
+          "cost": null,
+          "details": []
+        }
+      ],
+      "source": {
+        "kind": "claude-desktop",
+        "label": "Claude session in Shop",
+        "written_at": "2026-10-16T09:00:00Z",
+        "open_label": "Open session"
       }
     },
     {
@@ -73,6 +91,24 @@
         "default": "",
         "why": "A step only you can take on your device.",
         "source": "rule"
+      },
+      "headline": "Which font should the shop use?",
+      "hint": null,
+      "choices": [
+        {
+          "id": "serif",
+          "title": "Serif",
+          "summary": null,
+          "recommended": true,
+          "cost": null,
+          "details": []
+        }
+      ],
+      "source": {
+        "kind": "claude-desktop",
+        "label": "Claude session in Shop",
+        "written_at": "2026-10-16T09:00:00Z",
+        "open_label": "Open session"
       }
     },
     {
@@ -96,7 +132,25 @@
       "unblocks": "",
       "rank": 3,
       "delivery": "codex",
-      "muted": false
+      "muted": false,
+      "headline": "Which font should the shop use?",
+      "hint": null,
+      "choices": [
+        {
+          "id": "serif",
+          "title": "Serif",
+          "summary": null,
+          "recommended": true,
+          "cost": null,
+          "details": []
+        }
+      ],
+      "source": {
+        "kind": "claude-desktop",
+        "label": "Claude session in Shop",
+        "written_at": "2026-10-16T09:00:00Z",
+        "open_label": "Open session"
+      }
     },
     {
       "id": "d41f0a3c",
@@ -123,6 +177,24 @@
         "default": "Yes, go ahead.",
         "why": "A routine permission question; the agent can proceed.",
         "source": "rule"
+      },
+      "headline": "Which font should the shop use?",
+      "hint": null,
+      "choices": [
+        {
+          "id": "serif",
+          "title": "Serif",
+          "summary": null,
+          "recommended": true,
+          "cost": null,
+          "details": []
+        }
+      ],
+      "source": {
+        "kind": "claude-desktop",
+        "label": "Claude session in Shop",
+        "written_at": "2026-10-16T09:00:00Z",
+        "open_label": "Open session"
       }
     },
     {
@@ -150,6 +222,24 @@
         "default": "",
         "why": "Superseded by a newer build; nothing to decide.",
         "source": "model"
+      },
+      "headline": "Which font should the shop use?",
+      "hint": null,
+      "choices": [
+        {
+          "id": "serif",
+          "title": "Serif",
+          "summary": null,
+          "recommended": true,
+          "cost": null,
+          "details": []
+        }
+      ],
+      "source": {
+        "kind": "claude-desktop",
+        "label": "Claude session in Shop",
+        "written_at": "2026-10-16T09:00:00Z",
+        "open_label": "Open session"
       }
     }
   ],
