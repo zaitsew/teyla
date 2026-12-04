@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 0.66.2 — 2026-12-04
+
 ### Added
 
 - **Mac sidebar search and Ask Teyla.** Search (Cmd-K) and Ask Teyla (Cmd-J) sit above the pages (#635).
