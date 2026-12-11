@@ -35,6 +35,8 @@
 #          gradle/gradlew with a task
 #   sim    simctl boot|create|clone, and `simctl bootstatus ... -b` (which boots)
 #   lane   codex exec, codex-lane, codex-review, claude-review, claude -p|--print, grok -p|--prompt
+# A `simctl --set DIR` path rides along to `teyla load --admit sim --simset DIR`: a detached drive
+# refuses a sim, except into a private device set under a worktree's build/ (volumes.simset_allowed).
 # Not gated: simctl list|io|launch|install|spawn|shutdown|terminate|erase|delete (they free
 # resources or use an already-booted device).
 #
@@ -180,10 +182,11 @@ kinds=$(printf '%s' "$payload" | awk '
     if (t ~ /^[\/~]/) { curdir = t; return }
     curdir = (curdir == "" ? pcwd : curdir) "/" t
   }
-  function emit(k,    d) {
+  function emit(k, st,    d) {
     if (k in waited) return
     d = (curdir == "" ? pcwd : (curdir == UNK ? "" : curdir))
-    if (!((k, d) in seen)) { seen[k, d] = 1; print k "\t" d }
+    if (st == "") st = "-"
+    if (!((k, d, st) in seen)) { seen[k, d, st] = 1; print k "\t" st "\t" d }
   }
   # Is "build" or "test" the subcommand? Looked for among the args up to a `--`, not as the
   # first non-dash token, so `bazel --output_base /tmp/x build` and `cargo --config k=v test` count.
@@ -334,8 +337,9 @@ kinds=$(printf '%s' "$payload" | awk '
     if (p > m) return
     c = base(strip(tok[p])); na = 0
     for (i = p + 1; i <= m; i++) a[++na] = strip(tok[i])
-    a1 = ""
+    a1 = ""; simset = ""
     for (i = 1; i <= na; i++) {
+      if (a[i] == "--set" && i < na && c == "simctl") simset = a[i + 1]
       if (a[i] == "--set" || a[i] == "--sdk" || a[i] == "-sdk") { i++; continue }
       if (a[i] ~ /^-/ || a[i] ~ /^\+/) continue
       a1 = a[i]; break
@@ -410,8 +414,8 @@ kinds=$(printf '%s' "$payload" | awk '
       if (tasks) emit("build"); return
     }
     if (c == "simctl") {
-      if (a1 == "boot" || a1 == "create" || a1 == "clone") emit("sim")
-      else if (a1 == "bootstatus") for (i = 1; i <= na; i++) if (a[i] == "-b") { emit("sim"); break }
+      if (a1 == "boot" || a1 == "create" || a1 == "clone") emit("sim", simset)
+      else if (a1 == "bootstatus") for (i = 1; i <= na; i++) if (a[i] == "-b") { emit("sim", simset); break }
       return
     }
     if (c == "codex-lane" || c == "codex-review" || c == "claude-review") { emit("lane"); return }
@@ -480,12 +484,17 @@ teyla=$(command -v teyla 2>/dev/null)
 # environment that gives it away.
 [ "$mode" = "--grok" ] && export TEYLA_HARNESS=grok
 
-# One line per kind: "<kind><TAB><the dir the command runs in>" (empty when the hook cannot tell),
-# so a lease knows which worktree took it.
+# One line per kind: "<kind><TAB><the --set path of a simctl call, or -><TAB><the dir the command
+# runs in>" (empty when the hook cannot tell), so a lease knows which worktree took it. The --set
+# path lets `teyla load --admit sim` allow a private device set while a drive is detached.
 tab=$(printf '\t')
-while IFS="$tab" read -r kind dir; do
+while IFS="$tab" read -r kind simset dir; do
     [ -n "$kind" ] || continue
-    out=$("$teyla" load --admit "$kind" --cwd "$dir" 2>/dev/null)
+    if [ "$simset" = "-" ]; then
+        out=$("$teyla" load --admit "$kind" --cwd "$dir" 2>/dev/null)
+    else
+        out=$("$teyla" load --admit "$kind" --simset="$simset" --cwd "$dir" 2>/dev/null)
+    fi
     status=$?
     # Exit 2 is also what argparse says to an older teyla that has no --admit; only the
     # guard's own refusal, which starts with this prefix, blocks.
