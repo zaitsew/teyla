@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 0.66.3 — 2026-12-11
+
 ### Changed
 
 - **Machine guard admits a private simulator set while a drive is away.** `simctl --set DIR` passes when DIR is a real folder inside a git worktree's `build/`; no `--set`, the default set, any `/Volumes` path and other folders stay refused.
