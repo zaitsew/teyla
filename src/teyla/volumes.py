@@ -252,6 +252,45 @@ def build_dir_problem(path: str, cfg: dict | None = None) -> str:
     return ""
 
 
+SIM_DEVICES = "Library/Developer/CoreSimulator/Devices"
+NUEZ = "/Volumes/Nuez"
+
+
+def _in_build_dir(real: str) -> bool:
+    """`real` is, or sits under, a folder named `build` whose parent holds `.git` (a git worktree's or clone's root)."""
+    p = real
+    while p not in ("", os.sep):
+        parent = os.path.dirname(p)
+        if os.path.basename(p) == "build" and os.path.lexists(os.path.join(parent, ".git")):
+            return True
+        p = parent
+    return False
+
+
+def sim_set_problem(path: str, cwd: str | None = None, cfg: dict | None = None) -> str:
+    """Why `path`, the device set of a `simctl --set PATH` call, cannot stand in for the default set while a drive
+    is away. "" when it can: a real folder on the internal disk, inside a git worktree's `build/` (where a project's
+    build-output fallback lives), that is not the default device set and not on a configured drive or
+    /Volumes/Nuez. Reads only."""
+    if not path:
+        return "no --set path"
+    p = os.path.expanduser(path)
+    if not os.path.isabs(p):
+        p = os.path.join(cwd or os.getcwd(), p)
+    real = os.path.realpath(p)
+    default = os.path.join(str(home()), SIM_DEVICES)
+    for cand in (os.path.normpath(p), real):
+        if _inside(cand, default) or _inside(cand, os.path.realpath(default)):
+            return "it is the default device set"
+    if not os.path.isdir(real):
+        return f"{_short(p)} is not an existing folder"
+    if any(_inside(real, v) or _inside(os.path.normpath(p), v) for v in [NUEZ, *configured(cfg)]):
+        return "it is on an external drive"
+    if not _in_build_dir(real):
+        return "it is not inside a git worktree's build/ folder"
+    return ""
+
+
 def broken(cfg: dict | None = None, kind: str | None = None, root: pathlib.Path | None = None,
            skip: tuple = ()) -> list[Link]:
     """The links whose tool would refill the internal disk, and so block work: dangling ones, and remembered
@@ -410,17 +449,20 @@ def problems(cfg: dict | None = None, root: pathlib.Path | None = None, with_adv
 
 
 def refusal(kind: str, cfg: dict | None = None, root: pathlib.Path | None = None,
-            build_dir: str | None = None) -> str:
+            build_dir: str | None = None, sim_set: str | None = None, cwd: str | None = None) -> str:
     """The message that refuses `teyla load --admit <kind>`, or "" when the paths that kind needs are fine.
     `build_dir` (`--build-dir`, kind build only): the build writes only there, so DerivedData, the Android SDK
-    and the Gradle links are not needed; the folder itself must not be on a missing drive."""
+    and the Gradle links are not needed; the folder itself must not be on a missing drive.
+    `sim_set` (the `simctl --set` path, kind sim only): a private device set that passes `sim_set_problem` does
+    not need the default devices link, so that link alone no longer refuses; `cwd` resolves a relative path."""
     opt = bool(build_dir) and kind == "build"
+    private = bool(sim_set) and kind == "sim" and not sim_set_problem(sim_set, cwd, cfg)
     if opt:
         why = build_dir_problem(build_dir, cfg)
         if why:
             return (f"teyla guard: build refused — --build-dir {build_dir}: {why}.\n"
                     f"{DO_NOT}. Pick a folder on the internal disk or attach the drive.")
-    bad = broken(cfg, kind, root, BUILD_DIR_SKIPS if opt else ())
+    bad = broken(cfg, kind, root, BUILD_DIR_SKIPS if opt else (("iOS simulators",) if private else ()))
     if not bad:
         return ""
     vols = sorted({l.volume for l in bad})
@@ -429,6 +471,9 @@ def refusal(kind: str, cfg: dict | None = None, root: pathlib.Path | None = None
              f"{DO_NOT}: the build would refill it. Attach the drive and retry."]
     lines.append("Not using the drive any more: replace each link with a real folder yourself "
                  "(and remove the drive from [storage] volumes if you listed it).")
+    if kind == "sim":
+        lines.append("A private device set is allowed: xcrun simctl --set <worktree>/build/<dir> ... "
+                     "(a real folder inside a git worktree's build/, not under the drive).")
     if kind == "build":
         lines.append("A build that writes only to one folder (xcodebuild -derivedDataPath, swift build, swift test) "
                      "passes it: teyla load --kind build --build-dir <folder>.")

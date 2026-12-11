@@ -2126,7 +2126,8 @@ def _guard_cwd(arg: str | None) -> str | None:
     return os.path.realpath(os.path.expanduser(arg))
 
 
-def volume_refusal(kind: str, cfg: dict | None = None, build_dir: str | None = None) -> str:
+def volume_refusal(kind: str, cfg: dict | None = None, build_dir: str | None = None,
+                   sim_set: str | None = None, cwd: str | None = None) -> str:
     """The refusal text when a path `kind` needs is a link into an external volume that is not attached
     (`[storage] volumes`), else "". It is not a load verdict and it does not clear with time, so `--wait`
     does not poll on it. The refusal is logged like any other decision. Never raises: a failure here lets the
@@ -2135,7 +2136,7 @@ def volume_refusal(kind: str, cfg: dict | None = None, build_dir: str | None = N
         return ""
     try:
         from . import volumes
-        msg = volumes.refusal(kind, cfg, build_dir=build_dir)
+        msg = volumes.refusal(kind, cfg, build_dir=build_dir, sim_set=sim_set, cwd=cwd)
     except Exception:
         return ""
     if msg:
@@ -2164,7 +2165,8 @@ def cmd_load(args, run: Runner = run_system) -> int:
         print(render_replay(replay(read_records(since=since), conf)))
         return 0
     if args.admit:
-        refused = volume_refusal(args.admit, build_dir=getattr(args, "build_dir", None))
+        refused = volume_refusal(args.admit, build_dir=getattr(args, "build_dir", None),
+                                  sim_set=getattr(args, "simset", None), cwd=getattr(args, "cwd", None) or None)
         if refused:
             print(refused)
             return EXIT_REFUSED
@@ -2236,6 +2238,8 @@ def register(sp):
     q.add_argument("--day", metavar="YYYY-MM-DD", help="--replay: one line per change of state on that day, instead of the table")
     q.add_argument("--build-dir", default=None, metavar="DIR", help="--admit/--wait, kind build: this build writes only to DIR "
                    "(xcodebuild -derivedDataPath, swift build/test .build): the default DerivedData, Android SDK and Gradle links are not required; DIR itself must not be on a missing drive")
+    q.add_argument("--simset", default=None, metavar="DIR", help="--admit, kind sim: the `simctl --set` path of the command (the hook passes it). "
+                   "While a drive is away, a real folder inside a git worktree's build/ passes; the default device set and drive paths do not")
     q.add_argument("--timeout", type=float, default=None, metavar="S", help="--wait: give up after S seconds (default guard.wait_timeout_s)")
     q.add_argument("--cwd", default=None, metavar="DIR", help="--admit/--wait: where the work runs (default: here); the settle lease"
                    " does not hold the git worktree that took it. The hook passes the command's cd target; empty = unknown")

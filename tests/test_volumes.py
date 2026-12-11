@@ -483,7 +483,7 @@ def test_build_dir_keeps_the_other_guard_rules(world, monkeypatch, capsys):
     assert load.cmd_load(_args(admit="build", build_dir=str(world.tmp / "dd"))) != 2 or \
         "volume" not in capsys.readouterr().out
     called = []
-    monkeypatch.setattr(load, "volume_refusal", lambda kind, cfg=None, build_dir=None: called.append(build_dir) or "")
+    monkeypatch.setattr(load, "volume_refusal", lambda kind, cfg=None, build_dir=None, **kw: called.append(build_dir) or "")
     monkeypatch.setattr(load, "safe_snapshot", lambda run=None: None)
     load.cmd_load(_args(admit="build", build_dir="/x"))
     assert called == ["/x"]
@@ -493,3 +493,82 @@ def test_build_dir_refuses_dotdot_past_a_dangling_link(world):
     dl = world.tmp / "dl"
     dl.symlink_to(world.gone / "x")
     assert "missing" in volumes.refusal("build", config.load(), build_dir=str(dl) + "/../dd")
+
+
+# --- a private simulator set while the drive is away ------------------------------------------------------
+
+@pytest.fixture
+def simset(world, monkeypatch):
+    """The default device link dangles; a worktree with a build/ folder sits on the internal disk."""
+    link(world.home, SIMS, world.gone / "Devices")
+    repo = world.tmp / "wt"
+    (repo / ".git").mkdir(parents=True)
+    ok = repo / "build" / "sims" / "lane1"
+    ok.mkdir(parents=True)
+    return type("S", (), {"world": world, "repo": repo, "ok": ok})
+
+
+def test_a_private_set_under_build_is_admitted_while_the_drive_is_away(simset):
+    cfg = config.load()
+    assert volumes.refusal("sim", cfg) != ""
+    assert volumes.refusal("sim", cfg, sim_set=str(simset.ok)) == ""
+    assert volumes.refusal("sim", cfg, sim_set="build/sims/lane1", cwd=str(simset.repo)) == ""
+    assert volumes.refusal("sim", cfg, sim_set=str(simset.repo / "build")) == ""
+
+
+def test_the_default_set_or_no_set_stays_refused(simset):
+    cfg = config.load()
+    default = simset.world.home / SIMS
+    assert "device set" in volumes.sim_set_problem(str(default))
+    msg = volumes.refusal("sim", cfg, sim_set=str(default))
+    assert msg.startswith("teyla guard: sim refused — ") and str(simset.world.gone) in msg
+    assert "private device set is allowed" in msg and "build/" in msg
+    assert volumes.refusal("sim", cfg, sim_set="") != "" and volumes.refusal("sim", cfg) != ""
+
+
+def test_a_set_under_nuez_is_refused(simset, monkeypatch):
+    cfg = simset.world.configure(volumes_=[str(simset.world.drive)])
+    on_drive = simset.world.drive / "wt" / "build" / "sims"
+    (on_drive.parent / ".git").mkdir(parents=True)
+    on_drive.mkdir()
+    assert "external drive" in volumes.sim_set_problem(str(on_drive), cfg=cfg)
+    assert volumes.refusal("sim", cfg, sim_set=str(on_drive)) != ""
+    link_in = simset.repo / "build" / "to-drive"                       # build/ itself may not lead out
+    link_in.symlink_to(on_drive)
+    assert volumes.refusal("sim", cfg, sim_set=str(link_in)) != ""
+
+
+def test_a_set_outside_a_build_folder_is_refused(simset):
+    cfg = config.load()
+    plain = simset.world.tmp / "plain" / "sims"
+    plain.mkdir(parents=True)
+    nogit = simset.world.tmp / "nogit" / "build" / "sims"          # a build/ with no worktree around it
+    nogit.mkdir(parents=True)
+    elsewhere = simset.repo / "sims"                                 # in the worktree, not in build/
+    elsewhere.mkdir()
+    for d in (plain, nogit, elsewhere, simset.world.tmp / "missing" / "build"):
+        assert volumes.refusal("sim", cfg, sim_set=str(d)) != "", d
+    assert "build/" in volumes.sim_set_problem(str(plain))
+
+
+def test_a_set_never_loosens_other_kinds(simset):
+    link(simset.world.home, DERIVED, simset.world.gone / "DerivedData")
+    assert volumes.refusal("build", config.load(), sim_set=str(simset.ok)) != ""
+
+
+def test_with_the_drive_attached_nothing_changes(world):
+    link(world.home, SIMS, world.drive / "Devices")
+    (world.drive / "Devices").mkdir()
+    cfg = config.load()
+    assert volumes.refusal("sim", cfg) == ""
+    assert volumes.refusal("sim", cfg, sim_set=str(world.tmp / "anywhere")) == ""
+
+
+def test_load_admit_passes_the_simset_to_the_check(simset, monkeypatch, capsys):
+    monkeypatch.setattr(load, "decisions_path", lambda: simset.world.tmp / "decisions.tsv")
+    monkeypatch.setattr(load, "safe_snapshot", lambda run=None: pytest.fail("refused before the snapshot"))
+    assert load.cmd_load(_args(admit="sim")) == 2
+    assert "sim refused" in capsys.readouterr().out
+    monkeypatch.setattr(load, "safe_snapshot", lambda run=None: None)    # unknown snapshot: let through
+    assert load.cmd_load(_args(admit="sim", simset=str(simset.ok))) == 0
+    assert load.cmd_load(_args(admit="sim", simset=str(simset.world.home / SIMS))) == 2

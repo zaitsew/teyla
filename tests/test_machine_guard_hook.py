@@ -153,7 +153,7 @@ HEAVY = [
     ("xcrun simctl create Test com.apple.CoreSimulator.SimDeviceType.iPhone-17", "sim"),
     ("xcrun simctl clone ABC Copy", "sim"),
     ("simctl boot ABC", "sim"),
-    ("xcrun simctl --set /tmp/devs boot ABC", "sim"),
+    ("xcrun simctl --set /tmp/devs boot ABC", "sim --simset /tmp/devs"),
     ("xcrun simctl bootstatus ABC -b", "sim"),
     ("xcrun simctl boot ABC && xcrun simctl launch ABC com.example.App", "sim"),
     ("codex exec 'review this diff'", "lane"),
@@ -618,3 +618,12 @@ def test_a_brace_pair_or_a_parameter_in_a_word_is_not_a_group(box):
     box.calls.write_text("")
     box.run("{ xcodebuild test; }", mode="allow")
     assert box.called() == ["load --admit build"]
+
+
+def test_a_simctl_set_path_goes_to_the_admission(box):
+    r = box.run("xcrun simctl --set /wt/build/sims create X com.apple.CoreSimulator.SimDeviceType.iPhone-17-Pro", mode="allow")
+    assert r.returncode == 0
+    assert box.called() == ["load --admit sim --simset /wt/build/sims"]
+    box.calls.write_text("")
+    box.run("xcrun simctl create X Y", mode="allow")
+    assert box.called() == ["load --admit sim"]
