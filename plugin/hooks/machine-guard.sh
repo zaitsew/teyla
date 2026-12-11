@@ -493,7 +493,7 @@ while IFS="$tab" read -r kind simset dir; do
     if [ "$simset" = "-" ]; then
         out=$("$teyla" load --admit "$kind" --cwd "$dir" 2>/dev/null)
     else
-        out=$("$teyla" load --admit "$kind" --simset "$simset" --cwd "$dir" 2>/dev/null)
+        out=$("$teyla" load --admit "$kind" --simset="$simset" --cwd "$dir" 2>/dev/null)
     fi
     status=$?
     # Exit 2 is also what argparse says to an older teyla that has no --admit; only the

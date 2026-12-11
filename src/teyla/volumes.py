@@ -282,10 +282,10 @@ def sim_set_problem(path: str, cwd: str | None = None, cfg: dict | None = None) 
     for cand in (os.path.normpath(p), real):
         if _inside(cand, default) or _inside(cand, os.path.realpath(default)):
             return "it is the default device set"
+    if any(_inside(r, v) for r in (real, os.path.normpath(p)) for v in ["/Volumes", *configured(cfg)]):
+        return "it is on an external drive"
     if not os.path.isdir(real):
         return f"{_short(p)} is not an existing folder"
-    if any(_inside(real, v) or _inside(os.path.normpath(p), v) for v in [NUEZ, *configured(cfg)]):
-        return "it is on an external drive"
     if not _in_build_dir(real):
         return "it is not inside a git worktree's build/ folder"
     return ""

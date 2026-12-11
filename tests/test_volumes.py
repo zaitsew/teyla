@@ -572,3 +572,14 @@ def test_load_admit_passes_the_simset_to_the_check(simset, monkeypatch, capsys):
     monkeypatch.setattr(load, "safe_snapshot", lambda run=None: None)    # unknown snapshot: let through
     assert load.cmd_load(_args(admit="sim", simset=str(simset.ok))) == 0
     assert load.cmd_load(_args(admit="sim", simset=str(simset.world.home / SIMS))) == 2
+
+
+def test_any_volumes_path_is_refused_even_when_unconfigured(simset):
+    assert "external drive" in volumes.sim_set_problem("/Volumes/Other/wt/build/sims")
+
+
+def test_a_dash_led_set_reaches_the_parser_as_one_value():
+    ns = argparse.ArgumentParser(prog="t")
+    from teyla import cli
+    args, _ = cli._load_parser().parse_known_args(["load", "--admit", "sim", "--simset=-private"])
+    assert args.simset == "-private"
