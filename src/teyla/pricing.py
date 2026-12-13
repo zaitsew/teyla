@@ -43,6 +43,8 @@ PRICES = {
     # Current generation, from the models.dev catalogue (base tier; the >272k-context surcharge is not modelled).
     # GPT-6.2 (2026-11-22): Sol keeps the 6.1 rates; Astra is $8 / $40 (6 Astra was $10 / $50). Third-party reports
     # of OpenAI's pricing page as of 2026-11-18, not read from the page itself. Cache writes are 1.25x input.
+    # GPT-6.3 Astra (2026-12): same rates as 6.2 Astra. 6.2 stays so old usage still prices as top tier.
+    "gpt-6.3-astra": (8.0, 10.0, 0.4, 40.0, "orchestrate", False),
     "gpt-6.2-astra": (8.0, 10.0, 0.4, 40.0, "orchestrate", False),
     "gpt-6.2-sol": (2.0, 2.5, 0.1, 10.0, "volume", False),
     "gpt-6-astra": (10.0, 12.5, 1.0, 50.0, "orchestrate", False),

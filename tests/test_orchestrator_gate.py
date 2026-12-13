@@ -13,7 +13,7 @@ from teyla import orchestrator_gate as og
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 HOOK = ROOT / "plugin" / "hooks" / "orchestrator-gate.sh"
-FABLE, ASTRA = "claude-fable-5-2", "gpt-6.2-astra"
+FABLE, ASTRA = "claude-fable-5-2", "gpt-6.3-astra"
 SONNET, SOL = "claude-sonnet-5-5", "gpt-6.1-sol"
 
 
