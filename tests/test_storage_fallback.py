@@ -9,6 +9,7 @@ import argparse
 import json
 import os
 import pathlib
+import shutil
 import time
 
 import pytest
@@ -411,3 +412,42 @@ def test_a_switching_record_is_resolved_on_the_next_run(world):
     sf._save({str(a): rec(a, fb(DERIVED)), str(b): rec(b, fb(GRADLE))})
     raw = sf._reconcile(sf._raw())
     assert raw[str(a)]["status"] == "active" and str(b) not in raw
+
+
+# --- isolation: nothing outside tmp_path is ever touched -----------------------------------------------------------
+
+def test_a_fallback_base_outside_the_home_folder_acts_on_nothing(world, monkeypatch):
+    p = link(world.home, DERIVED, world.gone / "DerivedData")
+    monkeypatch.setattr(volumes, "fallback_base", lambda: world.tmp / "elsewhere" / "fallback")
+    assert "not under the home folder" in sf.inconsistent()
+    assert sf.auto_switch(config.load())[0] == [] and os.readlink(p) == str(world.gone / "DerivedData")
+    assert sf.switch(config.load())[0] == [] and not (world.tmp / "elsewhere").exists()
+
+
+def test_the_admit_path_touches_nothing_outside_tmp(world, monkeypatch):
+    link(world.home, DERIVED, world.gone / "DerivedData")
+    link(world.home, SIMS, world.gone / "Devices")
+    monkeypatch.setattr(load, "decisions_path", lambda: world.tmp / "decisions.tsv")
+    root = str(world.tmp.resolve())
+
+    def inside(*paths):
+        for p in paths:
+            if isinstance(p, (str, bytes, os.PathLike)) and not os.path.realpath(os.fsdecode(p)).startswith(root):
+                raise AssertionError(f"touched {p!r} outside {root}")
+
+    def guard(real):
+        def wrapped(*a, **k):
+            inside(*a[:2])
+            return real(*a, **k)
+        return wrapped
+
+    for mod, name in ((os, "replace"), (os, "symlink"), (os, "unlink"), (shutil, "rmtree")):
+        monkeypatch.setattr(mod, name, guard(getattr(mod, name)))
+    assert load.volume_refusal("build") == "" and load.volume_refusal("sim") == ""     # switched, inside tmp only
+    assert os.readlink(world.home / DERIVED).startswith(root)
+
+
+def test_the_real_heavy_links_are_unchanged_and_volumes_home_is_not_the_real_home():
+    from conftest import REAL_HOME, _REAL_LINKS_AT_START, _read_real_links
+    assert _read_real_links() == _REAL_LINKS_AT_START
+    assert pathlib.Path.home() != REAL_HOME or volumes.home() != REAL_HOME

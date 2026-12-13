@@ -22,6 +22,50 @@ from teyla.control import triggers
 from teyla.adapters import claude_code, codex, cursor, grok, hermes
 
 
+# --- the real heavy links must never move -------------------------------------------------------------------------
+# On 2026-12-13 a gate run pointed this Mac's six real heavy links (simulators, DerivedData, Android SDK, AVDs, Gradle
+# caches and wrapper) into a pytest temp dir: a test ran the `teyla load --admit` path against the real home folder.
+# The links are read here, at import, before any patching, and compared when the session ends.
+REAL_HOME = pathlib.Path.home()
+REAL_LINK_PATHS = ("Library/Developer/CoreSimulator/Devices", "Library/Developer/Xcode/DerivedData", "Library/Android/sdk",
+                   ".android/avd", ".gradle/caches", ".gradle/wrapper")
+
+
+def _read_real_links() -> dict:
+    out = {}
+    for rel in REAL_LINK_PATHS:
+        p = REAL_HOME / rel
+        try:
+            out[str(p)] = os.readlink(p) if os.path.islink(p) else ("dir" if os.path.isdir(p) else None)
+        except OSError:
+            out[str(p)] = None
+    return out
+
+
+_REAL_LINKS_AT_START = _read_real_links()
+
+
+def pytest_sessionfinish(session, exitstatus):
+    now = _read_real_links()
+    if now != _REAL_LINKS_AT_START:
+        changed = {k: (_REAL_LINKS_AT_START[k], now[k]) for k in now if now[k] != _REAL_LINKS_AT_START[k]}
+        print(f"\nFATAL: a test changed this Mac's real heavy links: {changed}", file=sys.stderr)
+        session.exitstatus = 1
+
+
+@pytest.fixture(autouse=True)
+def _never_the_real_home_for_volumes(request, tmp_path_factory, monkeypatch):
+    """`volumes.home()` is an empty tmp folder whenever HOME is still the real one (a test that sets HOME gets its
+    own), so no test sees or moves the real heavy links. The guard's automatic switch and restore are no-ops, except
+    in the module that tests them, which runs them against a tmp home."""
+    from teyla import storage_fallback, volumes
+    empty = tmp_path_factory.mktemp("volumes-empty-home")
+    monkeypatch.setattr(volumes, "home", lambda: empty if pathlib.Path.home() == REAL_HOME else pathlib.Path.home())
+    if request.module.__name__.rpartition(".")[2] != "test_storage_fallback":
+        monkeypatch.setattr(storage_fallback, "auto_switch", lambda cfg=None: ([], ""))
+        monkeypatch.setattr(storage_fallback, "auto_restore", lambda cfg=None: None)
+
+
 @pytest.fixture(autouse=True)
 def _testflight_cache_in_tmp(tmp_path_factory, monkeypatch):
     # `teyla testflight` writes ~/.teyla/testflight.json from `config.TEYLA_DIR`, which TEYLA_HOME does not move:

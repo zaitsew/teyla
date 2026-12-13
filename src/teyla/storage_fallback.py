@@ -81,6 +81,16 @@ def free_gb(path: str | None = None) -> float:
     return shutil.disk_usage(path or str(volumes.home())).free / 1e9
 
 
+def inconsistent(root: pathlib.Path | None = None) -> str:
+    """"" when the fallback folder sits under the home folder the links live in; else why nothing may act. A
+    fallback base outside that home (a test's faked Teyla home beside the real links, 2026-12-13) is a bug."""
+    home = os.path.realpath(str(root or volumes.home()))
+    base = os.path.realpath(str(volumes.fallback_base()))
+    if base == home or base.startswith(home.rstrip(os.sep) + os.sep):
+        return ""
+    return f"the fallback folder {base} is not under the home folder {home}; nothing was changed"
+
+
 def _now() -> float:
     return time.time()
 
@@ -216,6 +226,9 @@ def switch(cfg: dict | None = None, root: pathlib.Path | None = None, rows: list
     is never recorded as an original target. Returns (the rows switched, "" or why nothing was). Raises Locked."""
     if not any(r.status == "switch" for r in plan_switch(cfg, root, only=rows)):
         return [], ""
+    bad = inconsistent(root)
+    if bad:
+        return [], bad
     floor = volumes.fallback_min_free_gb(cfg)
     free = free_gb()
     if free < floor:
@@ -293,7 +306,7 @@ def restore(cfg: dict | None = None, root: pathlib.Path | None = None, rows: lis
     Returns (restored, left). Raises Locked."""
     rows = plan_restore(cfg, root) if rows is None else rows
     done, left = [], [r for r in rows if r.status != "restore"]
-    if not any(r.status == "restore" for r in rows):
+    if not any(r.status == "restore" for r in rows) or inconsistent(root):
         return done, left
     with _lock():
         raw = _reconcile(_raw())
@@ -350,7 +363,7 @@ def collect(cfg: dict | None = None, grace: bool = True) -> list[Row]:
     """Delete retired fallback folders. Automatic passes (`grace`) delete caches only, at least `RETIRE_GRACE_S`
     after the repoint, when nothing uses them and the guard let nothing in recently; `--purge --apply` (grace
     False) deletes everything retired, except what is in use. Raises Locked."""
-    if not volumes.retired_records():
+    if not volumes.retired_records() or inconsistent():
         return []
     done: list[Row] = []
     with _lock():
