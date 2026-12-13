@@ -2135,8 +2135,18 @@ def volume_refusal(kind: str, cfg: dict | None = None, build_dir: str | None = N
     if kind not in ("sim", "build"):
         return ""
     try:
-        from . import volumes
+        from . import storage_fallback, volumes
+        storage_fallback.auto_restore(cfg)      # a drive that is back: switch its links back when nothing uses them
         msg = volumes.refusal(kind, cfg, build_dir=build_dir, sim_set=sim_set, cwd=cwd)
+        if msg:
+            msgs, why = storage_fallback.auto_switch(cfg)     # "fallback" is on and the drive not required: switch, then re-check
+            for m in msgs:
+                print(m, file=sys.stderr)
+                log_decision(kind, "volume", True, m.removeprefix("teyla guard: "), decision="fallback")
+            if msgs:
+                msg = volumes.refusal(kind, cfg, build_dir=build_dir, sim_set=sim_set, cwd=cwd)
+            if msg and why:
+                msg += f"\nThe internal fallback was not used: {why}."
     except Exception:
         return ""
     if msg:

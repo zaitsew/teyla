@@ -75,15 +75,28 @@ paths on external volumes
 
 - A link to another device is "on <mount point>". A link to nothing is `DANGLING`. A plain folder is never reported.
 - A cache on a drive is counted on the drive, not as internal usage.
-- **A drive that is not attached is normal.** A laptop leaves the desk. `teyla doctor` prints one note and exits 0, the session-start hook prints one line, and only `teyla load --admit sim|build` refuses: for the kind whose path dangles (`sim` needs the simulator devices; `build` needs DerivedData, the Android SDK and the Gradle caches). Lanes are never refused.
-- Every message says the same thing: **do not recreate these paths on the internal disk.** A tool that sees "No such file" and makes the folder fills the internal disk without a sound. If a link you remembered turns into a plain folder while the drive is away, Teyla reports it as `REPLACED`.
+- **A drive that is not attached is normal.** A laptop leaves the desk. `teyla doctor` prints one note and exits 0, and the session-start hook prints one line. By default the next `teyla load --admit sim|build` switches the dangling links to an internal fallback (next section), so work goes on. Only with `when_detached = "refuse"`, or for a drive in `volumes_required`, does `teyla load --admit sim|build` refuse, for the kind whose path dangles (`sim` needs the simulator devices; `build` needs DerivedData, the Android SDK and the Gradle caches). Lanes are never refused.
+- **Agents never `mkdir` those folders themselves.** A tool that sees "No such file" and makes the folder fills the internal disk without a sound. Teyla does the switch instead. If a link you remembered turns into a plain folder while the drive is away, Teyla reports it as `REPLACED`.
 - `storage sims --reap` and the sweep do nothing through a dangling link, and never remove a link.
 
-Two optional settings, in `~/.teyla/config.toml`:
+Optional settings, in `~/.teyla/config.toml`:
 
 ```bash
 teyla config set storage.volumes=/Volumes/External            # show this drive even before any link points into it
-teyla config set storage.volumes_required=/Volumes/External   # its absence is a `teyla doctor` failure, one line per path
+teyla config set storage.volumes_required=/Volumes/External   # its absence is a `teyla doctor` failure and a refusal, never a fallback
+teyla config set storage.when_detached=refuse                 # "fallback" (default) or "refuse": no internal fallback, refuse as before
+teyla config set storage.fallback_min_free_gb=30              # never switch to the fallback below this much free space
 ```
+
+### When the drive is away
+
+The drive is optional. With `when_detached = "fallback"` (the default), a heavy link that dangles because its drive is not attached is pointed at an internal folder, `~/.teyla/fallback/<the same path>` (for example `~/.teyla/fallback/Library/Developer/Xcode/DerivedData`). The link stays a symlink: Teyla makes a temporary link next to it and renames it over the old one, so no tool ever sees a missing path. The folder is excluded from Time Machine (best effort). `~/.teyla/state/fallback.json` records each switched link, its drive target and the fallback folder; only recorded links are ever switched back, and only their fallback folders are ever deleted.
+
+- **It happens by itself.** The first `teyla load --admit|--wait sim|build` that would refuse because a drive is away does the switch for all dangling links, prints one line to stderr (`teyla guard: /Volumes/External is not attached; 3 paths now use the internal fallback (~/.teyla/fallback). They switch back when the drive returns.`), logs it and goes on with the normal load decision.
+- **Never below the floor.** With less than `fallback_min_free_gb` (30) free on the home volume, nothing switches and the build is refused with that reason.
+- **It switches back by itself.** When the drive is attached again, its original target exists and nothing uses the path (no booted simulator, `xcodebuild`, Gradle daemon or emulator; a process list that cannot be read counts as in use), the next admit repoints the link at the drive and deletes the fallback folder. It holds only data a tool can build again. A path in use waits for a later admit.
+- **By hand:** `teyla storage fallback` (dry run: each link, switch or why not), `teyla storage fallback --apply`, `teyla storage fallback --restore` (dry run), `teyla storage fallback --restore --apply` (prints the space freed).
+- **Reports.** `teyla storage`, `teyla doctor` and the session-start hook show a switched link as `fallback` (internal, with its size), not as a problem. Data created on the fallback (new simulators, DerivedData) is not copied back to the drive.
+- A machine with no heavy link sees nothing of this.
 
 On macOS, `teyla doctor` also notes a drive with ownership disabled or Spotlight indexing on. Each check is cut off after 8 seconds, and other systems skip it.
