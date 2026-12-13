@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+### Added
+
+- **An external drive is optional.** When a drive that holds the simulators, DerivedData, the Android SDK or the Gradle caches is away, `teyla load --admit sim|build` repoints those links to `~/.teyla/fallback/` on the internal disk and builds go on. The links switch back when the drive returns. Cache copies are deleted an hour later, when nothing uses them; simulator and AVD copies stay until `teyla storage fallback --purge --apply`. `teyla storage fallback [--restore|--purge] [--apply]` does it by hand. `[storage] when_detached = "refuse"` keeps the old refusal, `fallback_min_free_gb` (default 30) guards the internal disk, and a drive in `volumes_required` is always refused. A machine with no such links sees no change.
+
 ### Changed
 
 - **Codex lanes move to GPT-6.2 Sol now that the CLI accepts it.** Copy judge, dispatch and UX filter use `gpt-6.2-sol` (Codex CLI 0.177.4).
