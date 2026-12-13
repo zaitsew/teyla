@@ -178,13 +178,35 @@ def fallback_state_path() -> pathlib.Path:
     return storage.state_dir() / "fallback.json"
 
 
-def fallback_records() -> dict:
-    """`{link_at: {link_at, target, drive, fallback, at}}`: the links Teyla switched. {} when there are none."""
+def _fallback_raw() -> dict:
     try:
         d = json.loads(fallback_state_path().read_text())
         return d if isinstance(d, dict) else {}
     except (OSError, ValueError):
         return {}
+
+
+def fallback_records() -> dict:
+    """`{link_at: {link_at, target, drive, fallback, at, status, keep, key}}`: the links Teyla switched and that
+    still point at their fallback (status `switching` or `active`). {} when there are none."""
+    return {k: v for k, v in _fallback_raw().items() if isinstance(v, dict) and v.get("status", "active") != "retired"}
+
+
+def retired_records() -> dict:
+    """`{fallback folder: record}`: links switched back whose fallback folder is still on disk (`status` retired,
+    with `retired_at`). Kept simulators and AVDs wait for `teyla storage fallback --purge --apply`; caches go
+    one hour after the switch back."""
+    return {k: v for k, v in _fallback_raw().items() if isinstance(v, dict) and v.get("status") == "retired"}
+
+
+def retired_lines() -> list[str]:
+    ls = []
+    for folder, r in sorted(retired_records().items()):
+        what = "kept: may hold app data" if r.get("keep") else "caches: deleted later"
+        ls.append(f"  retired {_short(folder)}  ({storage.human(_du(folder))}; {what})")
+    if ls:
+        ls = ["internal fallback folders left after the drive came back (`teyla storage fallback --purge` lists them)"] + ls
+    return ls
 
 
 def when_detached(cfg: dict | None = None) -> str:
@@ -543,6 +565,12 @@ def problems(cfg: dict | None = None, root: pathlib.Path | None = None, with_adv
                         "detail": f"{r['volume']} attached, {_plural(len(ls))} point into it", "fix": None})
         if with_advice and r["attached"] and r["links"]:
             out += [{"level": "INFO", "name": "storage:volume-advice", "detail": a, "fix": None} for a in advice(r["volume"])]
+    ret = retired_records()
+    if ret:
+        out.append({"level": "INFO", "name": "storage:fallback",
+                    "detail": f"{_plural(len(ret))} of internal fallback left after the drive came back "
+                              f"({storage.human(sum(_du(f) for f in ret))})",
+                    "fix": "`teyla storage fallback --purge` lists them; `--purge --apply` deletes them"})
     return out
 
 

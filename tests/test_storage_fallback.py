@@ -6,8 +6,10 @@ Nothing touches a real drive or the real HOME. A drive is a folder under tmp_pat
 from __future__ import annotations
 
 import argparse
+import json
 import os
 import pathlib
+import time
 
 import pytest
 
@@ -183,7 +185,7 @@ def test_restore_waits_for_the_drive(world):
     assert os.readlink(p) == str(fb(DERIVED))
 
 
-def test_restore_switches_back_deletes_the_fallback_and_drops_the_record(world, monkeypatch):
+def test_restore_switches_back_and_retires_the_fallback(world, monkeypatch):
     p = _switched(world)
     other = link(world.home, GRADLE, world.drive / "caches")                    # never recorded: never touched
     (world.drive / "caches").mkdir()
@@ -193,7 +195,8 @@ def test_restore_switches_back_deletes_the_fallback_and_drops_the_record(world, 
     done, left = sf.restore(config.load())
     assert [r.link_at for r in done] == [str(p)] and left == []
     assert os.readlink(p) == str(target) and p.is_symlink()
-    assert not fb(DERIVED).exists() and volumes.fallback_records() == {}
+    assert fb(DERIVED).is_dir() and volumes.fallback_records() == {}           # not deleted at restore time
+    assert list(volumes.retired_records()) == [str(fb(DERIVED))]
     assert os.readlink(other) == str(world.drive / "caches")
 
 
@@ -226,7 +229,7 @@ def test_restore_command_dry_run_then_apply(world, monkeypatch, capsys):
     assert sf.cmd_fallback(args(restore=True), config.load()) == 0
     assert "dry run" in capsys.readouterr().out and fb(DERIVED).is_dir()
     assert sf.cmd_fallback(args(restore=True, apply=True), config.load()) == 0
-    assert "freed" in capsys.readouterr().out and not fb(DERIVED).exists()
+    assert "deleted in an hour" in capsys.readouterr().out and fb(DERIVED).is_dir()
 
 
 # --- `teyla load` ----------------------------------------------------------------------------------------
@@ -266,7 +269,7 @@ def test_admit_restores_when_the_drive_is_back_and_never_raises(world, monkeypat
     monkeypatch.setattr(volumes, "attached", lambda v: True)
     monkeypatch.setattr(load, "decisions_path", lambda: world.tmp / "decisions.tsv")
     assert load.volume_refusal("build") == ""
-    assert os.readlink(p) == str(world.gone / "DerivedData") and not fb(DERIVED).exists()
+    assert os.readlink(p) == str(world.gone / "DerivedData") and fb(DERIVED).is_dir()     # retired, not deleted
     monkeypatch.setattr(sf, "restore", lambda *a, **k: 1 / 0)
     sf.auto_restore(config.load())                                               # swallows the failure
 
@@ -277,3 +280,134 @@ def test_the_subcommand_and_config_defaults_exist():
     from teyla import cli
     ns = cli.build_parser().parse_args(["storage", "fallback", "--restore", "--apply"])
     assert ns.action == "fallback" and ns.restore and ns.apply
+
+
+# --- fix round: app data, the lock, admissions, the record order -------------------------------------------------
+
+def _back(world, monkeypatch, target="DerivedData"):
+    (world.gone / target).mkdir(parents=True, exist_ok=True)
+    monkeypatch.setattr(volumes, "attached", lambda v: True)
+
+
+def test_simulators_and_avds_are_kept_until_an_explicit_purge(world, monkeypatch, capsys):
+    sims = link(world.home, SIMS, world.gone / "Devices")
+    avd = link(world.home, ".android/avd", world.gone / "avd")
+    sf.switch(config.load())
+    (fb(SIMS) / "dev1").mkdir()
+    (fb(SIMS) / "dev1" / "data").write_text("x" * 300)
+    _back(world, monkeypatch, "Devices")
+    (world.gone / "avd").mkdir()
+    done, left = sf.restore(config.load())
+    assert len(done) == 2 and os.readlink(sims) == str(world.gone / "Devices") and os.readlink(avd) == str(world.gone / "avd")
+    assert all(r["keep"] for r in volumes.retired_records().values())
+    monkeypatch.setattr(sf, "_now", lambda: time.time() + 10 * 86400)          # even days later: kept
+    assert sf.collect(config.load()) == [] and fb(SIMS).is_dir() and fb(".android/avd").is_dir()
+    sf.auto_restore(config.load())
+    assert fb(SIMS).is_dir()
+    text = "\n".join(volumes.retired_lines())                                   # reported with its size
+    assert "Devices" in text and "may hold app data" in text and "300B" in text
+    assert any(r["name"] == "storage:fallback" and "left after" in r["detail"] for r in volumes.problems(config.load()))
+    assert sf.cmd_fallback(args(purge=True), config.load()) == 0               # dry run lists, deletes nothing
+    out = capsys.readouterr().out
+    assert "dry run" in out and "Devices" in out and fb(SIMS).is_dir()
+    assert sf.cmd_fallback(args(purge=True, apply=True), config.load()) == 0
+    assert not fb(SIMS).exists() and not fb(".android/avd").exists() and volumes.retired_records() == {}
+
+
+def test_a_cache_fallback_goes_an_hour_after_the_repoint_and_only_when_idle(world, monkeypatch):
+    _switched(world)
+    _back(world, monkeypatch)
+    t0 = time.time()
+    monkeypatch.setattr(sf, "_now", lambda: t0)
+    sf.restore(config.load())
+    monkeypatch.setattr(sf, "_now", lambda: t0 + 600)
+    assert sf.collect(config.load()) == [] and fb(DERIVED).is_dir()            # too early
+    monkeypatch.setattr(sf, "_now", lambda: t0 + 3700)
+    monkeypatch.setattr(storage_offload, "busy", lambda key: "a running process uses it (xcodebuild)")
+    assert sf.collect(config.load()) == [] and fb(DERIVED).is_dir()            # in use
+    monkeypatch.setattr(storage_offload, "busy", lambda key: "")
+    assert [r.fallback for r in sf.collect(config.load())] == [str(fb(DERIVED))]
+    assert not fb(DERIVED).exists() and volumes.retired_records() == {}
+
+
+def test_a_retired_folder_is_never_deleted_while_a_link_points_at_it(world, monkeypatch):
+    p = _switched(world)
+    _back(world, monkeypatch)
+    sf.restore(config.load())
+    p.unlink()
+    p.symlink_to(fb(DERIVED))                                                   # someone pointed the link back at it
+    raw = sf._raw()
+    raw[str(p)] = {"link_at": str(p), "target": str(world.gone / "DerivedData"), "drive": str(world.gone),
+                   "fallback": str(fb(DERIVED)), "status": "active", "key": "x"}
+    sf._save(raw)
+    monkeypatch.setattr(sf, "_now", lambda: time.time() + 9999)
+    assert sf.collect(config.load()) == [] and fb(DERIVED).is_dir()
+
+
+def test_two_switches_planned_before_the_lock_record_the_drive_as_original(world):
+    p = link(world.home, DERIVED, world.gone / "DerivedData")
+    cfg = config.load()
+    plan_a, plan_b = sf.plan_switch(cfg), sf.plan_switch(cfg)                  # both plans happen before any lock
+    a, _ = sf.switch(cfg, rows=plan_a)
+    b, _ = sf.switch(cfg, rows=plan_b)
+    assert len(a) == 1 and b == []
+    assert volumes.fallback_records()[str(p)]["target"] == str(world.gone / "DerivedData")
+    assert os.readlink(p) == str(fb(DERIVED))
+
+
+def test_a_link_already_in_the_fallback_is_never_recorded_as_an_original(world, monkeypatch):
+    p = link(world.home, DERIVED, fb(DERIVED))                                  # points at the fallback, no record
+    fb(DERIVED).mkdir(parents=True)
+    plan = [sf.Row(str(p), ["Xcode DerivedData"], str(world.gone), str(world.gone / "x"), "switch", fallback=str(fb(DERIVED)))]
+    monkeypatch.setattr(sf, "plan_switch", lambda *a, **k: plan)
+    done, _ = sf.switch(config.load(), rows=plan)
+    assert done == [] and volumes.fallback_records() == {}
+
+
+def test_restore_checks_again_under_the_lock(world, monkeypatch):
+    p = _switched(world)
+    _back(world, monkeypatch)
+    rows = sf.plan_restore(config.load())
+    assert rows[0].status == "restore"
+    monkeypatch.setattr(storage_offload, "busy", lambda key: "a running process uses it (xcodebuild)")   # a build began
+    done, left = sf.restore(config.load(), rows=rows)
+    assert done == [] and left[0].status == "busy" and os.readlink(p) == str(fb(DERIVED))
+
+
+def test_restore_waits_out_a_recent_admission(world, monkeypatch):
+    p = _switched(world)
+    _back(world, monkeypatch)
+    load.write_lease(load.Lease("build", time.time() - 20, ""))                 # let in 20 s ago, no process yet
+    rows = sf.plan_restore(config.load())
+    assert rows[0].status == "busy" and "let a build in" in rows[0].reason
+    assert sf.restore(config.load())[0] == [] and os.readlink(p) == str(fb(DERIVED))
+    load.write_lease(load.Lease("build", time.time() - 600, ""))                # settled
+    assert len(sf.restore(config.load())[0]) == 1
+
+
+def test_the_record_is_written_before_the_repoint_and_active_after(world, monkeypatch):
+    p = link(world.home, DERIVED, world.gone / "DerivedData")
+    seen = []
+    real = sf._repoint
+    monkeypatch.setattr(sf, "_repoint", lambda a, b: (seen.append(json.loads(volumes.fallback_state_path().read_text())), real(a, b)))
+    sf.switch(config.load())
+    assert seen[0][str(p)]["status"] == "switching" and seen[0][str(p)]["target"] == str(world.gone / "DerivedData")
+    assert volumes.fallback_records()[str(p)]["status"] == "active"
+
+
+def test_a_failed_repoint_leaves_no_record(world, monkeypatch):
+    link(world.home, DERIVED, world.gone / "DerivedData")
+    monkeypatch.setattr(sf, "_repoint", lambda a, b: (_ for _ in ()).throw(OSError(13, "denied")))
+    done, _ = sf.switch(config.load())
+    assert done == [] and volumes.fallback_records() == {}
+
+
+def test_a_switching_record_is_resolved_on_the_next_run(world):
+    a = link(world.home, DERIVED, fb(DERIVED))                                  # crashed after the repoint
+    b = link(world.home, GRADLE, world.gone / "caches")                         # crashed before it
+    fb(DERIVED).mkdir(parents=True)
+    rec = lambda p, f: {"link_at": str(p), "target": str(world.gone / "x"), "drive": str(world.gone), "fallback": str(f),
+                        "status": "switching", "key": "x"}
+    sf._save({str(a): rec(a, fb(DERIVED)), str(b): rec(b, fb(GRADLE))})
+    raw = sf._reconcile(sf._raw())
+    assert raw[str(a)]["status"] == "active" and str(b) not in raw

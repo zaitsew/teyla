@@ -412,10 +412,10 @@ symlinks to another drive, Teyla sees it without any setting. If the drive is ab
 that sees "No such file" may recreate the folder on the internal disk, which fills up unseen. `teyla storage` and
 `teyla doctor` say which paths dangle (an absent drive is a note, not a failure: doctor exits 0), and the session-start
 hook tells the agent never to `mkdir` them. The drive is optional: the next `teyla load --admit sim|build` points the
-dangling links at an internal folder, `~/.teyla/fallback`, and switches them back (deleting that folder) when the drive
-returns and nothing uses the path. `teyla storage fallback` does it by hand. `storage.when_detached=refuse` brings back the
+dangling links at an internal folder, `~/.teyla/fallback`, and switches them back when the drive
+returns and nothing uses the path; the fallback folder is kept for an hour (caches) or until `teyla storage fallback --purge --apply` (simulators, AVDs). `teyla storage fallback` does it by hand. `storage.when_detached=refuse` brings back the
 old refusal, and `teyla config set storage.volumes_required=/Volumes/External` makes the absence a doctor failure and a
-refusal. Nothing is deleted except a fallback folder Teyla made. See docs/LOW-ON-DISK.md and docs/COMMANDS.md.
+refusal. Nothing is deleted except a cache fallback folder Teyla made. See docs/LOW-ON-DISK.md and docs/COMMANDS.md.
 
 Apps you leave open for days hold memory too. `teyla storage apps` lists the running foreground apps with
 their memory and the hours since each was last in front. Name the ones that may go, and let the guard quit
