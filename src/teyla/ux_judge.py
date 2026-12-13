@@ -160,8 +160,8 @@ def judge_command(model: str) -> list[str]:
     return cmd
 
 
-# the Codex CLI on the ChatGPT plan refuses gpt-6.2 (2026-11-22); move when `codex` accepts it
-FILTER_MODEL = "gpt-6.1-sol"                 # the filter's judge
+# Codex CLI accepts gpt-6.2 since 0.177.4 (2026-12-13)
+FILTER_MODEL = "gpt-6.2-sol"                 # the filter's judge
 
 
 def codex_binary() -> str | None:
