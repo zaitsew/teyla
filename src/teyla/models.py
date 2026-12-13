@@ -238,7 +238,7 @@ def _split_ladder_cell(cell: str) -> list[str]:
     shared prefix).
 
     A cell may annotate its entries: 'Sonnet 5.5 (default worker), Opus 5.5 (hard sub-tasks,
-    design)' or 'GPT-6.1 Sol (`gpt-6.1-sol`) — the default: Codex sessions, reviews'. Commas
+    design)' or 'GPT-6.2 Sol (`gpt-6.2-sol`) — the default: Codex sessions, reviews'. Commas
     inside parentheses or backticks do not split, and everything after ' — ' stays with the
     entry before it, so each annotation travels with its model (and survives --write-policy);
     `_model_name` strips it again for matching. Without that, those commas split the

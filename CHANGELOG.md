@@ -4,6 +4,7 @@
 
 ### Changed
 
+- **Codex lanes move to GPT-6.2 Sol now that the CLI accepts it.** Copy judge, dispatch and UX filter use `gpt-6.2-sol` (Codex CLI 0.177.4).
 - **OpenAI top tier moves to GPT-6.3 Astra.** `gpt-6.3-astra` prices at $8 in / $0.40 cached / $40 out and counts as top tier; the 6.2 row stays for old usage. Codex CLI defaults do not change (the ChatGPT plan refuses 6.3).
 
 ## 0.66.3 — 2026-12-11
