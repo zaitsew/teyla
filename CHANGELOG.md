@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+### Changed
+
+- **OpenAI top tier moves to GPT-6.3 Astra.** `gpt-6.3-astra` prices at $8 in / $0.40 cached / $40 out and counts as top tier; the 6.2 row stays for old usage. Codex CLI defaults do not change (the ChatGPT plan refuses 6.3).
+
 ## 0.66.3 — 2026-12-11
 
 ### Changed
