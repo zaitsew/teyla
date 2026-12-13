@@ -43,9 +43,10 @@ def world(tmp_path, monkeypatch):
 
     monkeypatch.setattr(volumes, "_dev", fake_dev)
 
-    def configure(volumes_=(), required=()):
+    def configure(volumes_=(), required=(), detached="fallback", min_free=0):
         q = lambda xs: "[%s]" % ", ".join(f'"{x}"' for x in xs)
-        cfg_file.write_text(f"[storage]\nvolumes = {q(volumes_)}\nvolumes_required = {q(required)}\n")
+        cfg_file.write_text(f"[storage]\nvolumes = {q(volumes_)}\nvolumes_required = {q(required)}\n"
+                            f'when_detached = "{detached}"\nfallback_min_free_gb = {min_free}\n')
         return config.load()
 
     return type("W", (), {"home": home, "drive": drive, "gone": gone, "configure": staticmethod(configure),
@@ -203,7 +204,10 @@ def test_an_absent_drive_is_one_info_note_and_never_a_fix(world):
     link(world.home, GRADLE, world.gone / "caches")
     rows = volumes.problems(config.load())
     assert [(r["level"], r["name"]) for r in rows] == [("INFO", "storage:volume")]
-    assert "2 paths point into it" in rows[0]["detail"] and "Do not recreate these paths on the internal disk" in rows[0]["detail"]
+    assert "2 paths point into it" in rows[0]["detail"]
+    assert "switches them to the internal fallback" in rows[0]["fix"] and "Never mkdir" in rows[0]["fix"]
+    rows = volumes.problems(world.configure(detached="refuse"))          # the old wording when the fallback is off
+    assert "Do not recreate these paths on the internal disk" in rows[0]["detail"] and "refused until then" in rows[0]["fix"]
 
 
 def test_a_required_drive_fails_doctor_once_per_path(world):
@@ -231,6 +235,9 @@ def test_doctor_checks_carry_the_rows_and_write_the_hook_file(world):
     link(world.home, SIMS, world.gone / "Devices")
     rows = storage.doctor_checks(config.load())
     assert [r["level"] for r in rows if r["name"] == "storage:volume"] == ["INFO"]
+    assert volumes.hook_file().read_text() == f"{world.gone}\t{world.home / SIMS}\tswitchable\n"
+    world.configure(detached="refuse")
+    storage.doctor_checks(config.load())
     assert volumes.hook_file().read_text() == f"{world.gone}\t{world.home / SIMS}\tdangling\n"
     (world.home / SIMS).unlink()                 # a remembered link that is gone while the drive is away: replaced
     storage.doctor_checks(config.load())
@@ -321,6 +328,7 @@ def _args(**kw):
 
 
 def test_load_admit_exits_2_with_the_reason_and_logs_it(world, monkeypatch, capsys):
+    world.configure(detached="refuse")
     link(world.home, GRADLE, world.gone / "caches")
     monkeypatch.setattr(load, "decisions_path", lambda: world.tmp / "decisions.tsv")
     monkeypatch.setattr(load, "safe_snapshot", lambda run=None: pytest.fail("the drive check comes before the snapshot"))
@@ -500,6 +508,7 @@ def test_build_dir_refuses_dotdot_past_a_dangling_link(world):
 @pytest.fixture
 def simset(world, monkeypatch):
     """The default device link dangles; a worktree with a build/ folder sits on the internal disk."""
+    world.configure(detached="refuse")          # these tests are about the refusal; the fallback has its own file
     link(world.home, SIMS, world.gone / "Devices")
     repo = world.tmp / "wt"
     (repo / ".git").mkdir(parents=True)
@@ -583,3 +592,15 @@ def test_a_dash_led_set_reaches_the_parser_as_one_value():
     from teyla import cli
     args, _ = cli._load_parser().parse_known_args(["load", "--admit", "sim", "--simset=-private"])
     assert args.simset == "-private"
+
+
+def test_hook_words_follow_the_state_of_each_path(world):
+    p = world.home / DERIVED
+    out = _hook(world.home, f"{world.gone}\t{p}\tswitchable\n{world.gone}\t{world.home / GRADLE}\tswitchable\n")
+    assert "2 path(s) point into it" in out and "switches them to an internal fallback" in out and "Never mkdir" in out
+    assert "refused" not in out
+    p.mkdir(parents=True)                                       # a switched link resolves: the drive decides the line
+    out = _hook(world.home, f"{world.gone}\t{p}\tfallback\n")
+    assert "use Teyla's internal fallback" in out and "switch back when the drive returns" in out
+    assert "not attached" not in _hook(world.home, f"{world.drive}\t{p}\tfallback\n")     # the drive is back: silent
+    assert "refused until the drive is back" in _hook(world.home, f"{world.gone}\t{world.home / SIMS}\tdangling\n")

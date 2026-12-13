@@ -17,9 +17,17 @@ in `~/.teyla/config.toml`:
     volumes_required = ["/Volumes/External"]   # a drive that never leaves: its absence fails `teyla doctor`
 
 An absent drive is a normal state for a laptop that leaves the desk: by default the hook and doctor say so
-(exit 0) and only `teyla load --admit sim|build` refuses, for the kinds whose path dangles. Nothing in this
-module writes to a heavy path, deletes a link or creates a folder; it writes `~/.teyla/volumes.list` (the
-hook's input) and `~/.teyla/state/volumes.json` (the links it has seen), and only when there is a link.
+(exit 0). The drive is optional: with `when_detached = "fallback"` (the default) the first `teyla load --admit
+sim|build` (or `teyla storage fallback --apply`) points each dangling link at an internal folder under
+`~/.teyla/fallback` (see storage_fallback.py) and switches it back when the drive returns; such a link has the
+status `fallback` here. With `when_detached = "refuse"`, or a drive in `volumes_required`, `teyla load --admit
+sim|build` refuses instead, for the kinds whose path dangles. This module only reads: it writes
+`~/.teyla/volumes.list` (the hook's input) and `~/.teyla/state/volumes.json` (the links it has seen), and only
+when there is a link. The fallback state it reads is `~/.teyla/state/fallback.json`.
+
+    [storage]
+    when_detached      = "fallback"   # or "refuse": the behaviour before the fallback existed
+    fallback_min_free_gb = 30         # never switch to the internal fallback below this much free space
 """
 from __future__ import annotations
 
@@ -43,8 +51,9 @@ HEAVY = (
     ("Gradle wrapper", ".gradle/wrapper", ("build",)),
 )
 
-OK, DANGLING, REPLACED = "ok", "dangling", "replaced"
-DO_NOT = "Do not recreate these paths on the internal disk"
+OK, DANGLING, REPLACED, FALLBACK = "ok", "dangling", "replaced", "fallback"
+DO_NOT = "Never mkdir these folders yourself"
+DO_NOT_REFUSE = "Do not recreate these paths on the internal disk"
 ADVICE_TIMEOUT_S = 8     # `diskutil` hung for minutes behind a system dialog: every macOS-only check is bounded
 
 
@@ -55,7 +64,7 @@ class Link:
     link_at: str         # the symlink on the way to it (the path itself, or a parent such as ~/.gradle)
     target: str          # where the heavy path points ("" when there is no link any more)
     volume: str          # the drive: its mount point, or the first missing folder when it is absent
-    status: str          # ok | dangling | replaced
+    status: str          # ok | dangling | replaced | fallback (the link points at Teyla's internal fallback folder)
     absent: bool = False  # the drive is not there, rather than a target missing on a drive that is
     required: bool = False
     kinds: tuple = ()
@@ -158,6 +167,62 @@ def state_path() -> pathlib.Path:
     return storage.state_dir() / "volumes.json"
 
 
+# --- the internal fallback (written by storage_fallback.py; only read here) ----------------------------------
+
+def fallback_base() -> pathlib.Path:
+    """`~/.teyla/fallback`: the folder the links point into while their drive is away."""
+    return storage.state_dir().parent / "fallback"
+
+
+def fallback_state_path() -> pathlib.Path:
+    return storage.state_dir() / "fallback.json"
+
+
+def _fallback_raw() -> dict:
+    try:
+        d = json.loads(fallback_state_path().read_text())
+        return d if isinstance(d, dict) else {}
+    except (OSError, ValueError):
+        return {}
+
+
+def fallback_records() -> dict:
+    """`{link_at: {link_at, target, drive, fallback, at, status, keep, key}}`: the links Teyla switched and that
+    still point at their fallback (status `switching` or `active`). {} when there are none."""
+    return {k: v for k, v in _fallback_raw().items() if isinstance(v, dict) and v.get("status", "active") != "retired"}
+
+
+def retired_records() -> dict:
+    """`{fallback folder: record}`: links switched back whose fallback folder is still on disk (`status` retired,
+    with `retired_at`). Kept simulators and AVDs wait for `teyla storage fallback --purge --apply`; caches go
+    one hour after the switch back."""
+    return {k: v for k, v in _fallback_raw().items() if isinstance(v, dict) and v.get("status") == "retired"}
+
+
+def retired_lines() -> list[str]:
+    ls = []
+    for folder, r in sorted(retired_records().items()):
+        what = "kept: may hold app data" if r.get("keep") else "caches: deleted later"
+        ls.append(f"  retired {_short(folder)}  ({storage.human(_du(folder))}; {what})")
+    if ls:
+        ls = ["internal fallback folders left after the drive came back (`teyla storage fallback --purge` lists them)"] + ls
+    return ls
+
+
+def when_detached(cfg: dict | None = None) -> str:
+    """`[storage] when_detached`: "fallback" (default) or "refuse"."""
+    return "refuse" if storage.conf_str(cfg, "when_detached", "fallback").strip().lower() == "refuse" else "fallback"
+
+
+def fallback_min_free_gb(cfg: dict | None = None) -> int:
+    return storage.conf_int(cfg, "fallback_min_free_gb", 30)
+
+
+def fallback_allowed(cfg: dict | None, volume: str) -> bool:
+    """The fallback may stand in for `volume`: the setting is on and the drive is not required."""
+    return when_detached(cfg) == "fallback" and not any(_inside(volume, r) for r in required(cfg))
+
+
 def _remembered() -> dict:
     try:
         d = json.loads(state_path().read_text())
@@ -189,6 +254,7 @@ def links(cfg: dict | None = None, root: pathlib.Path | None = None, remember: b
     root = root or home()
     vols, req = configured(cfg), required(cfg)
     seen = _remembered() if remember else {}
+    fb = fallback_records()
     out: list[Link] = []
     now: dict = {}
     for name, rel, kinds in HEAVY:
@@ -203,6 +269,13 @@ def links(cfg: dict | None = None, root: pathlib.Path | None = None, remember: b
             continue
         rest = os.path.relpath(p, at)
         target = _target(at) if rest == "." else os.path.normpath(os.path.join(_target(at), rest))
+        rec = fb.get(at)
+        if rec and os.path.normpath(_target(at)) == os.path.normpath(rec.get("fallback", "")):
+            drive = rec.get("drive", "")
+            link = Link(name, p, at, target, drive, FALLBACK, not attached(drive), False, kinds)
+            link.required = any(_inside(drive, r) for r in req)
+            out.append(link)
+            continue
         cfg_vol = next((v for v in vols if _inside(target, v)), "")
         if os.path.exists(p):
             if cfg_vol:
@@ -309,7 +382,8 @@ def volume_rows(cfg: dict | None = None, root: pathlib.Path | None = None) -> li
     rows = []
     for v in names:
         mine = [l for l in ls if l.volume == v]
-        row = {"volume": v, "attached": attached(v), "links": [dataclasses.asdict(l) for l in mine]}
+        row = {"volume": v, "attached": attached(v), "links": [dataclasses.asdict(l) for l in mine],
+               "fallback_on": fallback_allowed(cfg, v)}
         if row["attached"]:
             try:
                 row["disk"] = storage.disk(pathlib.Path(v))
@@ -350,16 +424,45 @@ def render(rows: list[dict]) -> list[str]:
             d = r["disk"]
             L.append(f"disk    {r['volume']}  {storage.human(d['free'])} free of {storage.human(d['total'])} ({d['free_fraction']:.0%})")
         else:
-            L.append(f"disk    {r['volume']}  not attached — {n} path(s) point into it; {DO_NOT.lower()}")
+            fbn = sum(1 for l in r["links"] if l["status"] == FALLBACK)
+            if fbn and fbn == n:
+                L.append(f"disk    {r['volume']}  not attached — {n} path(s) use the internal fallback until it returns")
+            else:
+                L.append(f"disk    {r['volume']}  not attached — {n} path(s) point into it; {_advice_line(r)}")
     if any(r["links"] for r in rows):
         L.append("")
         L.append("paths on external volumes (their size is not internal usage)")
         for r in rows:
             for l in r["links"]:
-                what = {OK: "ok", DANGLING: "DANGLING", REPLACED: "REPLACED"}[l["status"]]
+                what = {OK: "ok", DANGLING: "DANGLING", REPLACED: "REPLACED", FALLBACK: "fallback"}[l["status"]]
                 to = f" -> {l['target']}" if l["target"] else "  (was a link; now a folder or missing)"
+                if l["status"] == FALLBACK:
+                    to += f"  (internal, {storage.human(_du(l['target']))})"
                 L.append(f"  {what:8} {_short(l['path'])}{to}  [on {r['volume']}]")
     return L
+
+
+def _du(path: str) -> int:
+    """Bytes under `path` (the fallback folder), never following links. 0 on any error."""
+    total = 0
+    try:
+        for dp, _dn, fn in os.walk(path):
+            for f in fn:
+                try:
+                    total += os.lstat(os.path.join(dp, f)).st_size
+                except OSError:
+                    pass
+    except OSError:
+        pass
+    return total
+
+
+def _advice_line(row: dict) -> str:
+    """What to tell an agent about dangling paths: the fallback switches them (or, when it is off, refuse)."""
+    if any(l["status"] == DANGLING and not l["required"] for l in row["links"]) and row.get("fallback_on", False):
+        return ("the next build or `teyla storage fallback --apply` switches them to the internal fallback; "
+                + DO_NOT.lower() + ": Teyla does the switch")
+    return DO_NOT_REFUSE.lower()
 
 
 def _bounded(cmd: list[str], secs: float = ADVICE_TIMEOUT_S) -> str | None:
@@ -412,7 +515,8 @@ def problems(cfg: dict | None = None, root: pathlib.Path | None = None, with_adv
     out = []
     for r in volume_rows(cfg, root):
         ls = [Link(**{k: (tuple(v) if k == "kinds" else v) for k, v in l.items()}) for l in r["links"]]
-        bad = [l for l in ls if l.status != OK]
+        fbs = [l for l in ls if l.status == FALLBACK]
+        bad = [l for l in ls if l.status not in (OK, FALLBACK)]
         for l in bad:
             if l.status == REPLACED:
                 out.append({"level": "FIX" if l.required else "WARN", "name": "storage:link",
@@ -423,28 +527,50 @@ def problems(cfg: dict | None = None, root: pathlib.Path | None = None, with_adv
             elif not l.absent:
                 out.append({"level": "FIX" if l.required else "WARN", "name": "storage:link",
                             "detail": f"{_short(l.path)} -> {l.target} dangles: {l.volume} is attached but the target is missing",
-                            "fix": f"restore the target; {DO_NOT.lower()}: {_short(l.path)}"})
+                            "fix": f"restore the target; {DO_NOT_REFUSE.lower()}: {_short(l.path)}"})
             elif l.required:
                 out.append({"level": "FIX", "name": "storage:link",
                             "detail": f"{_short(l.path)} -> {l.target} dangles: {l.volume} is required and not attached",
-                            "fix": f"attach {l.volume}; {DO_NOT.lower()}: {_short(l.path)}"})
+                            "fix": f"attach {l.volume}; {DO_NOT_REFUSE.lower()}: {_short(l.path)}"})
         loose = [l for l in bad if l.absent and l.status == DANGLING and not l.required]
         is_required = r["volume"] in required(cfg)
         if loose or (not r["attached"] and not r["links"] and not is_required):
-            out.append({"level": "INFO", "name": "storage:volume",
-                        "detail": f"{r['volume']} is not attached"
-                                  + (f"; {_plural(len(loose))} point into it. {DO_NOT}" if loose else ""),
-                        "fix": (f"attach {r['volume']} when you are at the desk; builds that need these paths are refused until then"
-                                if loose else None)})
+            if loose and r["fallback_on"]:
+                out.append({"level": "INFO", "name": "storage:volume",
+                            "detail": f"{r['volume']} is not attached; {_plural(len(loose))} point into it",
+                            "fix": "the next build or `teyla storage fallback --apply` switches them to the internal "
+                                   f"fallback. {DO_NOT}: Teyla does the switch"})
+            else:
+                out.append({"level": "INFO", "name": "storage:volume",
+                            "detail": f"{r['volume']} is not attached"
+                                      + (f"; {_plural(len(loose))} point into it. {DO_NOT_REFUSE}" if loose else ""),
+                            "fix": (f"attach {r['volume']} when you are at the desk; builds that need these paths are refused until then"
+                                    if loose else None)})
+        if fbs:
+            size = storage.human(sum(_du(l.target) for l in fbs))
+            if r["attached"]:
+                out.append({"level": "INFO", "name": "storage:fallback",
+                            "detail": f"{r['volume']} is back; {_plural(len(fbs))} still use the internal fallback ({size})",
+                            "fix": "the next idle build, or `teyla storage fallback --restore --apply`, switches them back"})
+            else:
+                out.append({"level": "INFO", "name": "storage:fallback",
+                            "detail": f"{r['volume']} is not attached; {_plural(len(fbs))} use the internal fallback ({size})",
+                            "fix": "they switch back when the drive returns"})
         if not r["attached"] and not r["links"] and is_required:
             out.append({"level": "FIX", "name": "storage:volume",
                         "detail": f"{r['volume']} is required and not attached",
-                        "fix": f"attach {r['volume']}; {DO_NOT.lower()}"})
-        elif r["attached"] and r["links"] and not bad:
+                        "fix": f"attach {r['volume']}; {DO_NOT_REFUSE.lower()}"})
+        elif r["attached"] and r["links"] and not bad and not fbs:
             out.append({"level": "OK", "name": "storage:volume",
                         "detail": f"{r['volume']} attached, {_plural(len(ls))} point into it", "fix": None})
         if with_advice and r["attached"] and r["links"]:
             out += [{"level": "INFO", "name": "storage:volume-advice", "detail": a, "fix": None} for a in advice(r["volume"])]
+    ret = retired_records()
+    if ret:
+        out.append({"level": "INFO", "name": "storage:fallback",
+                    "detail": f"{_plural(len(ret))} of internal fallback left after the drive came back "
+                              f"({storage.human(sum(_du(f) for f in ret))})",
+                    "fix": "`teyla storage fallback --purge` lists them; `--purge --apply` deletes them"})
     return out
 
 
@@ -461,14 +587,14 @@ def refusal(kind: str, cfg: dict | None = None, root: pathlib.Path | None = None
         why = build_dir_problem(build_dir, cfg)
         if why:
             return (f"teyla guard: build refused — --build-dir {build_dir}: {why}.\n"
-                    f"{DO_NOT}. Pick a folder on the internal disk or attach the drive.")
+                    f"{DO_NOT_REFUSE}. Pick a folder on the internal disk or attach the drive.")
     bad = broken(cfg, kind, root, BUILD_DIR_SKIPS if opt else (("iOS simulators",) if private else ()))
     if not bad:
         return ""
     vols = sorted({l.volume for l in bad})
     lines = [f"teyla guard: {kind} refused — {', '.join(vols)} is not available and {_plural(len(bad))} this needs "
              f"point into it: {', '.join(_short(l.path) for l in bad)}.",
-             f"{DO_NOT}: the build would refill it. Attach the drive and retry."]
+             f"{DO_NOT_REFUSE}: the build would refill it. Attach the drive and retry."]
     lines.append("Not using the drive any more: replace each link with a real folder yourself "
                  "(and remove the drive from [storage] volumes if you listed it).")
     if kind == "sim":
@@ -485,16 +611,20 @@ def hook_file() -> pathlib.Path:
 
 
 def write_hook_file(cfg: dict | None = None, root: pathlib.Path | None = None) -> None:
-    """`~/.teyla/volumes.list` for the session-start hook: `<volume><TAB><path><TAB>dangling|replaced` for each
-    path whose drive is absent. The hook tests the path itself, live, so a stale file never reports a drive that
+    """`~/.teyla/volumes.list` for the session-start hook: `<volume><TAB><path><TAB>dangling|replaced|fallback`
+    for each path whose drive is absent (`fallback`: the path works, on the internal fallback). The hook tests the path itself, live, so a stale file never reports a drive that
     is back. The file is removed when there is nothing to say. Never raises."""
     try:
         f = hook_file()
-        rows = [l for l in links(cfg, root=root, remember=True) if l.absent and l.status != OK]
+        rows = [l for l in links(cfg, root=root, remember=True) if l.absent and l.status != OK]  # fallback rows too
         if not rows:
             f.unlink(missing_ok=True)
             return
         f.parent.mkdir(parents=True, exist_ok=True)
-        f.write_text("".join(f"{l.volume}\t{l.path}\t{l.status}\n" for l in rows))
+        def state(l: Link) -> str:
+            if l.status == DANGLING and not l.required and fallback_allowed(cfg, l.volume):
+                return "switchable"          # the next build switches it to the internal fallback
+            return l.status
+        f.write_text("".join(f"{l.volume}\t{l.path}\t{state(l)}\n" for l in rows))
     except OSError:
         pass
