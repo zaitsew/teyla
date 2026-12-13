@@ -122,20 +122,72 @@ def _abs_target(link_at: str) -> str:
     return os.path.normpath(raw if os.path.isabs(raw) else os.path.join(os.path.dirname(link_at), raw))
 
 
+def _status(rec: dict) -> str:
+    """A record written before `status` existed is `active`."""
+    return rec.get("status") or "active"
+
+
+def _under(path: str, base: str) -> bool:
+    p, b = os.path.normpath(path), os.path.normpath(base)
+    return p == b or p.startswith(b.rstrip(os.sep) + os.sep)
+
+
+def _real_leaf(path: str) -> str:
+    """The path with its folder resolved and the leaf (maybe a symlink) kept."""
+    return os.path.join(os.path.realpath(os.path.dirname(path)), os.path.basename(path))
+
+
+def foreign(rec: dict, key: str = "", root: pathlib.Path | None = None) -> str:
+    """"" when the record belongs to this home; else why it is skipped. A state file can name links of another
+    home (a test's, a moved account): those are never touched. The link must be under the current home, the
+    fallback folder under `fallback_base()`, and that base under the same home."""
+    home = os.path.realpath(str(root or volumes.home()))
+    base = os.path.realpath(str(volumes.fallback_base()))
+    link_at = rec.get("link_at") or key
+    if not _under(_real_leaf(link_at), home):
+        return f"{_short(link_at)} is not under this home folder ({home}); left untouched"
+    if not _under(base, home):
+        return f"the fallback folder {base} is not under the home folder {home}; nothing was changed"
+    if not _under(os.path.realpath(rec.get("fallback", "")), base):
+        return f"{rec.get('fallback', '')} is not under {base}; left untouched"
+    return ""
+
+
+def _points_at(link_at: str, target: str) -> bool:
+    try:
+        return os.path.islink(link_at) and os.path.normpath(_abs_target(link_at)) == os.path.normpath(target)
+    except OSError:
+        return False
+
+
+def _effective(key: str, rec: dict) -> str:
+    """What a record means by where its link points now: `active` (at the fallback, or a `switching` one that got
+    that far), `back` (at the drive target: a switch that never happened, or a restore that stopped), or `other`."""
+    if _points_at(key, rec.get("fallback", "")):
+        return "active"
+    if _points_at(key, rec.get("target", "")):
+        return "back"
+    return "other"
+
+
 def _reconcile(raw: dict) -> dict:
-    """A `switching` record means a run stopped between the record and the repoint. A link that points at the
-    fallback makes it `active`; one that still points at the drive drops it. Call it under the lock."""
+    """Make the records say what the links say. Call it under the lock; records of another home stay as they are.
+    `switching` at the fallback becomes `active`, at the drive it is dropped. `active` whose link already points
+    back at the drive target (a restore that stopped before it retired the folder) is dropped, and its fallback
+    folder becomes `retired` when the drive is attached (nothing else would ever delete it)."""
     for k, r in list(raw.items()):
-        if not isinstance(r, dict) or r.get("status") != "switching":
+        if not isinstance(r, dict) or _status(r) == "retired" or foreign(r, k):
             continue
-        try:
-            at_fb = os.path.islink(k) and os.path.normpath(_abs_target(k)) == os.path.normpath(r.get("fallback", ""))
-        except OSError:
-            at_fb = False
-        if at_fb:
-            r["status"] = "active"
-        else:
+        eff = _effective(k, r)
+        if _status(r) == "switching":
+            if eff == "active":
+                r["status"] = "active"
+            else:
+                raw.pop(k)
+        elif eff == "back":
             raw.pop(k)
+            if volumes.attached(r.get("drive", "")) and r.get("fallback"):
+                raw[r["fallback"]] = {**r, "status": "retired", "retired_at": _now()}
     return raw
 
 
@@ -284,11 +336,16 @@ def _key(link_at: str, root: pathlib.Path | None = None) -> str:
 def plan_restore(cfg: dict | None = None, root: pathlib.Path | None = None) -> list[Row]:
     rows = []
     for at, rec in volumes.fallback_records().items():
-        if rec.get("status") == "switching":
-            continue
         fb, drive, target = rec.get("fallback", ""), rec.get("drive", ""), rec.get("target", "")
         row = Row(at, [], drive, target, "restore", fallback=fb, size=volumes._du(fb), keep=bool(rec.get("keep")))
-        if not volumes.attached(drive):
+        eff = _effective(at, rec)
+        if foreign(rec, at, root):
+            row.status, row.reason = "skip", foreign(rec, at, root)
+        elif _status(rec) == "switching" and eff != "active":
+            row.status, row.reason = "skip", "an unfinished switch that never repointed the link; the record is dropped on the next run"
+        elif eff == "back":
+            row.status, row.reason = "skip", "the link already points back at the drive; the record is dropped on the next run"
+        elif not volumes.attached(drive):
             row.status, row.reason = "skip", f"{drive} is not attached"
         elif not os.path.exists(target):
             row.status, row.reason = "skip", f"{target} does not exist on the drive"
@@ -306,43 +363,64 @@ def restore(cfg: dict | None = None, root: pathlib.Path | None = None, rows: lis
     Returns (restored, left). Raises Locked."""
     rows = plan_restore(cfg, root) if rows is None else rows
     done, left = [], [r for r in rows if r.status != "restore"]
-    if not any(r.status == "restore" for r in rows) or inconsistent(root):
+    if not any(r.status == "restore" for r in rows):
+        if rows:
+            with _lock():                                    # stale records are resolved on every pass
+                before = _raw()
+                after = _reconcile(json.loads(json.dumps(before)))
+                if after != before:
+                    _save(after)
         return done, left
+    from . import load
     with _lock():
         raw = _reconcile(_raw())
+        _save(raw)
         for r in rows:
             rec = raw.get(r.link_at)
-            if r.status != "restore" or not rec or rec.get("status") != "active":
+            if r.status != "restore" or not rec or _status(rec) != "active":
                 continue
-            why = _busy_now(rec.get("key") or _key(r.link_at, root), cfg)
+            why = foreign(rec, r.link_at, root)
             if why:
-                r.status, r.reason = "busy", why
+                r.status, r.reason = "skip", why
                 left.append(r)
                 continue
-            try:
-                cur = _abs_target(r.link_at) if os.path.islink(r.link_at) else ""
-                if os.path.normpath(cur) != os.path.normpath(r.fallback):
-                    raw.pop(r.link_at, None)                  # the link was changed by hand: stop tracking, delete nothing
-                    _save(raw)
-                    r.status, r.reason = "skip", "the link no longer points at the fallback; record dropped, nothing deleted"
-                    left.append(r)
+            with load.guard_lock():              # the admission lock: an admission and this repoint cannot interleave
+                why = _busy_now(rec.get("key") or _key(r.link_at, root), cfg)
+                if not why:
+                    ok = _restore_one(r, rec, raw, left)
+                    if ok:
+                        done.append(r)
                     continue
-                _repoint(r.link_at, r.target)
-            except OSError as e:
-                r.status, r.reason = "skip", f"could not switch back: {e.strerror or e}"
-                left.append(r)
-                continue
-            if not os.path.exists(r.link_at):                  # the target went away meanwhile: undo
-                with contextlib.suppress(OSError):
-                    _repoint(r.link_at, r.fallback)
-                r.status, r.reason = "skip", "the target does not resolve; kept the fallback"
-                left.append(r)
-                continue
-            raw.pop(r.link_at, None)
-            raw[r.fallback] = {**rec, "status": "retired", "retired_at": _now()}
-            _save(raw)
-            done.append(r)
+            r.status, r.reason = "busy", why
+            left.append(r)
     return done, left
+
+
+def _restore_one(r: Row, rec: dict, raw: dict, left: list[Row]) -> bool:
+    """The repoint, under both locks. True when the link is back on the drive; else the row is in `left`."""
+    try:
+        cur = _abs_target(r.link_at) if os.path.islink(r.link_at) else ""
+        if os.path.normpath(cur) != os.path.normpath(r.fallback):
+            raw.pop(r.link_at, None)                          # the link was changed by hand: stop tracking, delete nothing
+            _save(raw)
+            r.status, r.reason = "skip", "the link no longer points at the fallback; record dropped, nothing deleted"
+            left.append(r)
+            return False
+        _repoint(r.link_at, r.target)
+    except OSError as e:
+        r.status, r.reason = "skip", f"could not switch back: {e.strerror or e}"
+        left.append(r)
+        return False
+    if not os.path.exists(r.link_at):                          # the target went away meanwhile: undo
+        with contextlib.suppress(OSError):
+            _repoint(r.link_at, r.fallback)
+        r.status, r.reason = "skip", "the target does not resolve; kept the fallback"
+        left.append(r)
+        return False
+    raw.pop(r.link_at, None)
+    raw[r.fallback] = {**rec, "status": "retired", "retired_at": _now()}
+    _save(raw)
+    return True
 
 
 def _retired_rows(grace: bool) -> list[Row]:
@@ -351,7 +429,9 @@ def _retired_rows(grace: bool) -> list[Row]:
         row = Row(rec.get("link_at", ""), [], rec.get("drive", ""), rec.get("target", ""), "purge", fallback=folder,
                   size=volumes._du(folder), keep=bool(rec.get("keep")))
         age = _now() - float(rec.get("retired_at") or 0)
-        if grace and row.keep:
+        if foreign(rec, rec.get("link_at") or folder):
+            row.status, row.reason = "skip", foreign(rec, rec.get("link_at") or folder)
+        elif grace and row.keep:
             row.status, row.reason = "skip", "may hold app data: only `teyla storage fallback --purge --apply` deletes it"
         elif grace and age < RETIRE_GRACE_S:
             row.status, row.reason = "skip", f"retired {int(age // 60)} min ago; deleted after {RETIRE_GRACE_S // 60} min"
@@ -359,35 +439,44 @@ def _retired_rows(grace: bool) -> list[Row]:
     return rows
 
 
+def _resolves_into(folder: str, root: pathlib.Path | None = None) -> bool:
+    """One of the six heavy paths of this home resolves into `folder`: a build can be using it."""
+    home = str(root or volumes.home())
+    return any(_under(os.path.realpath(os.path.join(home, rel)), os.path.realpath(folder)) for _n, rel, _k in volumes.HEAVY)
+
+
 def collect(cfg: dict | None = None, grace: bool = True) -> list[Row]:
     """Delete retired fallback folders. Automatic passes (`grace`) delete caches only, at least `RETIRE_GRACE_S`
     after the repoint, when nothing uses them and the guard let nothing in recently; `--purge --apply` (grace
-    False) deletes everything retired, except what is in use. Raises Locked."""
-    if not volumes.retired_records() or inconsistent():
+    False) deletes everything retired, except what is in use. A folder a heavy path still resolves into is
+    never deleted: its record becomes `active` again. Records of another home are skipped. Raises Locked."""
+    if not volumes.retired_records():
         return []
+    from . import load
     done: list[Row] = []
     with _lock():
         raw = _reconcile(_raw())
-        live = {os.path.normpath(r.get("fallback", "")) for r in raw.values() if r.get("status") != "retired"}
+        live = {os.path.normpath(r.get("fallback", "")) for r in raw.values() if _status(r) != "retired"}
         for r in _retired_rows(grace):
             rec = raw.get(r.fallback)
             if r.status != "purge" or not rec:
                 continue
-            if os.path.normpath(r.fallback) in live or not _under(r.fallback, volumes.fallback_base()) \
-                    or os.path.islink(r.fallback):
+            if _resolves_into(r.fallback):                    # a link points into it after all: it is live again
+                raw.pop(r.fallback, None)
+                if rec.get("link_at"):
+                    raw[rec["link_at"]] = {k: v for k, v in rec.items() if k != "retired_at"} | {"status": "active"}
+                _save(raw)
                 continue
-            if _busy_now(rec.get("key") or _key(rec.get("link_at", "")), cfg):
+            if os.path.normpath(r.fallback) in live or os.path.islink(r.fallback):
                 continue
-            shutil.rmtree(r.fallback, ignore_errors=True)
+            with load.guard_lock():
+                if _busy_now(rec.get("key") or _key(rec.get("link_at", "")), cfg):
+                    continue
+                shutil.rmtree(r.fallback, ignore_errors=True)
             raw.pop(r.fallback, None)
             _save(raw)
             done.append(r)
     return done
-
-
-def _under(path: str, base: pathlib.Path) -> bool:
-    p = os.path.realpath(path)
-    return p.startswith(os.path.realpath(str(base)) + os.sep)
 
 
 # --- called by `teyla load` ------------------------------------------------------------------------------------
@@ -430,6 +519,10 @@ def _label(r: Row) -> str:
 
 
 def _cmd_purge(apply: bool) -> int:
+    bad = inconsistent()
+    if bad:
+        print(f"refused: {bad}")
+        return 2
     rows = _retired_rows(grace=False)
     if not rows:
         print("no internal fallback folder is waiting")
@@ -458,6 +551,10 @@ def cmd_fallback(args, cfg) -> int:
     if getattr(args, "purge", False):
         return _cmd_purge(apply)
     if getattr(args, "restore", False):
+        bad = inconsistent()
+        if bad:
+            print(f"refused: {bad}")
+            return 2
         try:
             rows = plan_restore(cfg)
         except Exception as e:

@@ -451,3 +451,130 @@ def test_the_real_heavy_links_are_unchanged_and_volumes_home_is_not_the_real_hom
     from conftest import REAL_HOME, _REAL_LINKS_AT_START, _read_real_links
     assert _read_real_links() == _REAL_LINKS_AT_START
     assert pathlib.Path.home() != REAL_HOME or volumes.home() != REAL_HOME
+
+
+# --- round 2: this home only, the admission lock, live targets, old records, interrupted runs ----------------------
+
+def _rec(link, fallback, target, **kw):
+    return {"link_at": str(link), "target": str(target), "drive": str(target.parent), "fallback": str(fallback),
+            "status": "active", "key": "x", **kw}
+
+
+def test_records_of_another_home_are_never_touched(world, monkeypatch, capsys):
+    other = world.tmp / "otherhome"
+    other_fb = other / ".teyla" / "fallback" / "Library" / "DerivedData"
+    other_fb.mkdir(parents=True)
+    (other_fb / "data").write_text("x")
+    other_link = other / "Library" / "DerivedData"
+    other_link.parent.mkdir(parents=True)
+    other_link.symlink_to(other_fb)
+    target = world.gone / "DerivedData"
+    target.mkdir(parents=True)
+    monkeypatch.setattr(volumes, "attached", lambda v: True)
+    retired = _rec(other_link, other_fb, target, status="retired", retired_at=0)
+    sf._save({str(other_link): _rec(other_link, other_fb, target),
+              str(world.tmp / "gone-fb"): {**retired, "fallback": str(world.tmp / "gone-fb")},
+              str(other_fb): retired})
+    (world.tmp / "gone-fb").mkdir()
+    rows = sf.plan_restore(config.load())
+    assert rows and all(r.status == "skip" and "not under this home" in r.reason for r in rows)
+    assert sf.restore(config.load())[0] == [] and os.readlink(other_link) == str(other_fb)
+    assert sf.collect(config.load(), grace=False) == [] and other_fb.is_dir() and (world.tmp / "gone-fb").is_dir()
+    sf.switch(config.load())
+    assert os.readlink(other_link) == str(other_fb) and len(sf._raw()) == 3
+    assert sf.cmd_fallback(args(restore=True), config.load()) == 0
+    assert "not under this home" in capsys.readouterr().out
+
+
+def test_restore_checks_and_repoints_under_the_guards_admission_lock(world, monkeypatch):
+    import contextlib
+    p = _switched(world)
+    _back(world, monkeypatch)
+    held, seen = [], []
+
+    @contextlib.contextmanager
+    def fake_lock(*a, **k):
+        held.append(1)
+        try:
+            yield
+        finally:
+            held.pop()
+
+    real_busy, real_repoint = sf._busy_now, sf._repoint
+    monkeypatch.setattr(load, "guard_lock", fake_lock)
+    monkeypatch.setattr(sf, "_busy_now", lambda *a, **k: (seen.append(("busy", bool(held))), real_busy(*a, **k))[1])
+    monkeypatch.setattr(sf, "_repoint", lambda a, b: (seen.append(("repoint", bool(held))), real_repoint(a, b))[1])
+    sf.restore(config.load())
+    assert ("repoint", True) in seen and ("busy", True) in seen and ("repoint", False) not in seen
+    assert os.readlink(p) == str(world.gone / "DerivedData")
+
+
+def test_collect_never_deletes_a_folder_a_heavy_path_still_resolves_into(world, monkeypatch):
+    p = _switched(world)                                   # the link points at the fallback
+    raw = sf._raw()
+    rec = raw.pop(str(p))
+    sf._save({str(fb(DERIVED)): {**rec, "status": "retired", "retired_at": 0}})   # a stale retire record
+    assert volumes.fallback_records() == {}
+    assert sf.collect(config.load(), grace=False) == [] and fb(DERIVED).is_dir()
+    assert volumes.retired_records() == {} and volumes.fallback_records()[str(p)]["status"] == "active"
+    assert os.readlink(p) == str(fb(DERIVED))
+
+
+def test_a_record_without_status_is_active(world, monkeypatch):
+    p = _switched(world)
+    raw = sf._raw()
+    del raw[str(p)]["status"]
+    sf._save(raw)
+    _back(world, monkeypatch)
+    assert [l.status for l in volumes.links(config.load())] == [volumes.FALLBACK]
+    rows = sf.plan_restore(config.load())
+    assert rows[0].status == "restore"
+    assert len(sf.restore(config.load())[0]) == 1 and os.readlink(p) == str(world.gone / "DerivedData")
+
+
+def test_a_refused_base_prints_the_reason_and_exits_nonzero(world, monkeypatch, capsys):
+    _switched(world)
+    monkeypatch.setattr(volumes, "fallback_base", lambda: world.tmp / "elsewhere" / "fallback")
+    for a in (args(restore=True), args(restore=True, apply=True), args(purge=True), args(purge=True, apply=True)):
+        assert sf.cmd_fallback(a, config.load()) == 2
+        out = capsys.readouterr().out
+        assert "refused" in out and "not under the home folder" in out and "switching back" not in out
+
+
+def test_restore_resolves_a_switching_record_by_where_the_link_points(world, monkeypatch):
+    p = _switched(world)
+    raw = sf._raw()
+    raw[str(p)]["status"] = "switching"                      # a run stopped right after the repoint
+    sf._save(raw)
+    _back(world, monkeypatch)
+    rows = sf.plan_restore(config.load())
+    assert rows[0].status == "restore"
+    assert len(sf.restore(config.load(), rows=rows)[0]) == 1 and os.readlink(p) == str(world.gone / "DerivedData")
+    # a switching record whose link still points at the drive is dropped, not restored
+    q = link(world.home, GRADLE, world.gone / "caches")
+    sf._save({str(q): _rec(q, fb(GRADLE), world.gone / "caches", status="switching")})
+    assert sf.plan_restore(config.load())[0].status == "skip"
+    sf.restore(config.load())
+    assert str(q) not in sf._raw()
+
+
+def test_a_switch_drops_an_active_record_whose_link_is_back_on_the_drive(world, monkeypatch):
+    p = link(world.home, DERIVED, world.gone / "DerivedData")     # an interrupted restore: link back, record left
+    fb(DERIVED).mkdir(parents=True)
+    sf._save({str(p): _rec(p, fb(DERIVED), world.gone / "DerivedData")})
+    done, _ = sf.switch(config.load())
+    assert len(done) == 1 and os.readlink(p) == str(fb(DERIVED))
+    rec = volumes.fallback_records()[str(p)]
+    assert rec["target"] == str(world.gone / "DerivedData") and rec["status"] == "active"
+
+
+def test_an_interrupted_restore_with_the_drive_back_retires_the_folder(world, monkeypatch):
+    p = link(world.home, DERIVED, world.gone / "DerivedData")
+    (world.gone / "DerivedData").mkdir(parents=True)
+    fb(DERIVED).mkdir(parents=True)
+    sf._save({str(p): _rec(p, fb(DERIVED), world.gone / "DerivedData")})
+    monkeypatch.setattr(volumes, "attached", lambda v: True)
+    sf.collect(config.load()) if volumes.retired_records() else None
+    with sf._lock():
+        raw = sf._reconcile(sf._raw())
+    assert str(p) not in raw and raw[str(fb(DERIVED))]["status"] == "retired"
