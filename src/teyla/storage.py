@@ -1175,6 +1175,9 @@ def cmd_storage(args):
     if args.action == "offload":
         from . import storage_offload
         return storage_offload.cmd_offload(args, cfg)
+    if args.action == "fallback":
+        from . import storage_fallback
+        return storage_fallback.cmd_fallback(args, cfg)
     if args.action == "clean":
         if args.auto and not settings(cfg)["auto_clean"]:
             return 0
@@ -1241,7 +1244,7 @@ def cmd_storage(args):
 def register(sp):
     q = sp.add_parser("storage", help="what agent work holds on disk and in RAM, and removing the part that is safe to")
     q.set_defaults(fn=cmd_storage)
-    q.add_argument("action", nargs="?", choices=["report", "clean", "sims", "sweep", "procs", "apps", "offload"], default="report")
+    q.add_argument("action", nargs="?", choices=["report", "clean", "sims", "sweep", "procs", "apps", "offload", "fallback"], default="report")
     q.add_argument("--json", action="store_true")
     q.add_argument("--no-sizes", action="store_true", help="report: skip `du` (fast; verdicts only)")
     q.add_argument("--apply", action="store_true", help="clean: remove the SAFE rows (default: dry run)")
@@ -1253,6 +1256,7 @@ def register(sp):
     q.add_argument("--to", help="offload: the mount point of the external drive (dry run unless --apply)")
     q.add_argument("--only", help="offload: one candidate only (its name, e.g. gradle-caches)")
     q.add_argument("--with-app-data", action="store_true", help="offload: also move simulators and virtual devices, which can hold data that exists nowhere else")
+    q.add_argument("--restore", action="store_true", help="fallback: switch links back to the drive that returned and delete their internal fallback folders (dry run unless --apply)")
     q.add_argument("--keep", action="store_true", help="offload --apply: keep each original until --finalize")
     q.add_argument("--undo", metavar="PATH", help="offload: copy a moved path back to the internal disk and remove its link")
     q.add_argument("--delete-drive-copy", action="store_true", help="offload --undo: also delete the copy on the drive")

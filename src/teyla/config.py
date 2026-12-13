@@ -53,7 +53,13 @@
                                    caches) that is a symlink is found without this: a dangling one is reported on any
                                    machine, one on another device as "on <mount point>"
     volumes_required = []          drives that never leave the desk: their absence FAILs `teyla doctor` (by default an
-                                   absent drive is a note and exit 0; only `load --admit sim|build` refuses)
+                                   absent drive is a note and exit 0)
+    when_detached   = "fallback"   an external drive is optional. "fallback" (default): while a drive is away, Teyla points
+                                   its dangling heavy links at ~/.teyla/fallback/<same path> (the first `load --admit
+                                   sim|build`, or `teyla storage fallback --apply`) and switches them back, deleting the
+                                   fallback folder, when the drive returns and nothing uses the path. "refuse": the
+                                   old behaviour, `load --admit sim|build` refuses. A drive in volumes_required always refuses.
+    fallback_min_free_gb = 30      never switch to the fallback when the home volume has less free space than this
     [growth]                       `teyla growth`: the content factory (docs/GROWTH.md)
     daily           = false        `teyla routine install` writes an agent: growth daily at 06:30 (harvest, plan,
                                    draft; publishes nothing). Off unless you ask for it.
@@ -196,6 +202,7 @@ DEFAULTS = {
                 "sweep_sim_days": 7, "sweep_derived_days": 14, "sweep_codex_days": 2, "sweep_grok_days": 14,
                 "sweep_log_days": 14, "sweep_docker_days": 7, "sweep_log_max_mb": 50,
                 "sweep_log_glob": "*.log", "docker_superseded_repos": [], "volumes": [], "volumes_required": [],
+                "when_detached": "fallback", "fallback_min_free_gb": 30,
                 "sweep_critical_free_gb": 10, "sweep_app_cache_days": 7,
                 # Optional launchd agents, written by `teyla routine install`.
                 "sims_agent": False, "sweep_agent": False},

@@ -88,6 +88,7 @@
   teyla storage procs [--kill] [--dry] [--json]                   dev processes an agent left behind; --kill ends them
   teyla storage apps [--quit] [--dry] [--report [--days N]]       apps you listed, quit when memory is tight; --report: quits and memory freed
   teyla storage offload --to MOUNT [--only NAME] [--apply] [--undo PATH] [--recover] [--finalize]   move heavy folders to an external drive
+  teyla storage fallback [--restore] [--apply]   use an internal fallback while the drive is away; switch back when it returns
   teyla storage report [--json] [--no-sizes]                      the default: disk and RAM held by agent work
   teyla config show | set KEY=VALUE                               ~/.teyla/config.toml, incl. [env] for launchd/hook runs
   teyla config set safe.enabled=true                              work mode: no network (--allow-network per command), no self-update
