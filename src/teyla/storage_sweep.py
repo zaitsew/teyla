@@ -706,6 +706,26 @@ def simulators(ctx: Ctx) -> Result:
 
 # --- Xcode DerivedData ----------------------------------------------------------------------
 
+def _own_work(ctx: Ctx, clone: pathlib.Path) -> bool:
+    """`clone` holds a stash or a commit only it has, which `git status` is silent on. SwiftPM clones each
+    package from a mirror on this disk: every commit a branch, a tag or HEAD names must be in that mirror,
+    and HEAD's history must be what SwiftPM does (clone, checkout, reset). Anything git cannot answer is work."""
+    def ask(*args, at=clone) -> str | None:
+        rc, out = ctx.run(["git", "-C", str(at), *args], 60)
+        return out.strip() if rc == 0 else None
+
+    if ask("for-each-ref", "refs/stash") != "":
+        return True
+    steps = (ask("log", "-g", "--format=%gs", "HEAD") or "").splitlines()
+    if not steps or not all(x.startswith(("clone:", "checkout:", "reset:")) for x in steps):
+        return True
+    mirror, head = ask("config", "remote.origin.url"), ask("rev-parse", "HEAD")
+    refs = ask("for-each-ref", "--format=%(objectname)", "refs/heads", "refs/tags")
+    if not mirror or not os.path.isabs(mirror) or not os.path.isdir(mirror) or not head or refs is None:
+        return True
+    return ask("rev-list", "--no-walk", "--quiet", head, *refs.split(), at=pathlib.Path(mirror)) is None
+
+
 def _edited_checkouts(ctx: Ctx, home: pathlib.Path, strict: bool = False) -> bool:
     """A Swift package checkout in `home` (one of SPM_HOMES) has uncommitted changes, or git cannot tell. `strict` (the
     temp sweeps, which skip the key-file check inside the clones): an entry in checkouts/ that is not a
@@ -724,21 +744,8 @@ def _edited_checkouts(ctx: Ctx, home: pathlib.Path, strict: bool = False) -> boo
                            *(["--ignored=matching"] if strict else [])], 60)
         if rc != 0 or out.strip():
             return True
-        if strict:   # a stash or a commit only this clone has is work too, and `git status` is silent on it
-            for ask in (["for-each-ref", "refs/stash"],
-                        ["rev-list", "--max-count=1", "HEAD", "--branches", "--not", "--remotes", "--tags"]):
-                rc, out = ctx.run(["git", "-C", str(c), *ask], 60)
-                if rc != 0 or out.strip():
-                    return True
-            # A tag or a moved remote ref can hide a commit made here; the history of HEAD cannot, while
-            # it still reaches back to the clone. SwiftPM itself only clones, checks out and resets.
-            rc, out = ctx.run(["git", "-C", str(c), "log", "-g", "--format=%gs", "HEAD"], 60)
-            steps = out.split("\n") if rc == 0 else []
-            while steps and not steps[-1]:
-                steps.pop()
-            if not steps or not steps[-1].startswith("clone:") or any(
-                    not x.startswith(("clone:", "checkout:", "reset:")) for x in steps):
-                return True
+        if strict and _own_work(ctx, c):
+            return True
     return False
 
 
@@ -930,9 +937,9 @@ def repo_builds(ctx: Ctx) -> Result:
                 if ctx.dry:
                     r.lines.append(f"kept {label}: {why}")
                 continue
-            if not idle(ctx, d, minutes) or any(_has_mount(ctx, p) for p in [d, *parts]):
-                continue
             if not ctx.dry and _open_files(ctx, d):
+                continue
+            if not idle(ctx, d, minutes) or any(_has_mount(ctx, p) for p in [d, *parts]):
                 continue
             if not ctx.dry and not all([_rm(p) for p in going]):
                 r.lines.append(f"could not remove all of {label}")
