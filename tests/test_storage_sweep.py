@@ -468,8 +468,8 @@ def test_a_dry_sweep_does_not_restart_the_idle_clock_of_a_build_with_packages(tm
     pkg = d / "SourcePackages" / "checkouts" / "pkg"
     pkg.mkdir(parents=True)
     (pkg / "a.swift").write_text("let a = 1\n")
-    git = ["git", "-C", str(pkg), "-c", "user.name=t", "-c", "user.email=t@example.com"]
-    for args in (["init", "-q"], ["add", "."], ["commit", "-q", "-m", "x"]):
+    git = ["git", "-C", str(pkg), "-c", "user.name=t", "-c", "user.email=t@example.com", "-c", "commit.gpgsign=false"]
+    for args in (["init", "-q"], ["add", "."], ["commit", "-q", "-m", "x"], ["update-ref", "refs/tags/v1", "HEAD"]):
         assert sw.run_command([*git, *args])[0] == 0
     age(d, 2 * DAY)
     before = {p: p.lstat().st_mtime for p in [d, *d.rglob("*")]}
