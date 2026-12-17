@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+### Added
+
+- **`teyla storage sweep` removes old build output in repos you still use.** Under `storage.sweep_urgent_free_gb` (20) free, git-ignored DerivedData and SwiftPM `.build` folders in the repos under `code_root` and in their worktrees go when the folder itself has not changed for `storage.sweep_build_days` (2). `storage clean` waits until the whole repo is idle for 14 days, so active repos had kept 24 GB of old builds on 2026-12-17. A folder stays when a process, a LaunchAgent or a link in a bin folder uses it, and when it holds open files, tracked files, an archive or installer, key files, a git checkout or an edited package.
+- **The sweep also takes** the profiles headless Chrome leaves (`Chrome-headless/scoped_dir*`, idle 1 day), an abandoned Docker Desktop installer download, and Maestro test reports older than `storage.sweep_log_days` (14; 3 days under `sweep_urgent_free_gb`).
+
 ### Fixed
 
 - **`teyla storage sweep` removes stale temp builds that hold Swift packages again.** Every dry sweep (the storage report, the attention page) ran `git status` on the package checkouts, which rewrote their indexes, so the next real sweep read the folder as used in the last hours and kept it. On 2026-12-17 four such builds, 8.5 GB, stayed while the disk was under 10 GB free. The sweep now runs git with `GIT_OPTIONAL_LOCKS=0`. A dry run also says whether a kept folder changed recently or a running process names it; both used to read "used in the last 2h".

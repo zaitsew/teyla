@@ -13,7 +13,7 @@ teyla storage sims --reap      # shut down idle simulators, delete old lane simu
 
 - **`teyla storage`** only reads. It lists every git worktree (SAFE means clean, pushed, idle, no process in it), git-ignored build output of idle repos, each cache with the command that clears it, and the booted simulators. Free space is the first line.
 - **`teyla storage clean`** removes SAFE worktrees (`git worktree remove`, the branch stays) and idle build output. It is a dry run until you pass `--apply`.
-- **`teyla storage sweep`** removes what agents leave behind. Each category has its own age and process check, and a running process always wins. Under `storage.sweep_critical_free_gb` (10) free, whole caches go.
+- **`teyla storage sweep`** removes what agents leave behind. Each category has its own age and process check, and a running process always wins. Under `storage.sweep_urgent_free_gb` (20) free, Xcode and SwiftPM build output in your repos that is idle for 2 days goes too; the next build there takes longer. Under `storage.sweep_critical_free_gb` (10) free, whole caches go.
 - **The simulator agent** (`teyla config set storage.sims_agent=true`, then `teyla routine install`) runs `storage sims --reap` every 10 minutes. A simulator nothing uses for `storage.sim_idle_min` (30) minutes is shut down.
 - **The guard** (`teyla load`) refuses new builds and simulators while free disk is low or falling.
 

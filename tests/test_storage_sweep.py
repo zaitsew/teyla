@@ -614,6 +614,138 @@ def test_derived_data_written_inside_recently_or_with_an_edited_package_stays(tm
 
 # --- codex runtimes --------------------------------------------------------------------------------
 
+def code_repo(tmp_path, name="app") -> pathlib.Path:
+    """A real repo under code_root that ignores build/, .build/ and DerivedData/."""
+    repo = tmp_path / "code" / name
+    repo.mkdir(parents=True)
+    (repo / ".gitignore").write_text("build/\n.build/\nDerivedData/\n")
+    git(repo, "init", "-q")
+    git(repo, "add", ".")
+    git(repo, "commit", "-q", "-m", "x")
+    return repo
+
+
+def git(repo, *args):
+    rc, out = sw.run_command(["git", "-C", str(repo), "-c", "user.name=t", "-c", "user.email=t@example.com", *args])
+    assert rc == 0, out
+
+
+def spm_build(repo: pathlib.Path, seconds=3 * DAY) -> pathlib.Path:
+    d = repo / ".build"
+    (d / "debug").mkdir(parents=True)
+    (d / "debug" / "tool").write_bytes(b"0" * 1024)
+    (d / "workspace-state.json").write_text("{}")
+    age(d, seconds)
+    return d
+
+
+def builds_ctx(tmp_path, free=15 * GIB, runner=None, **kw) -> sw.Ctx:
+    ctx = make_ctx(tmp_path, free=free, runner=runner or git_says(), **kw)
+    ctx.raw_cfg = {"code_root": str(tmp_path / "code"), "ops_root": str(tmp_path / "ops")}
+    return ctx
+
+
+def test_old_build_output_in_an_active_repo_and_its_worktree_goes_when_the_disk_is_low(tmp_path):
+    repo = code_repo(tmp_path)
+    tree = tmp_path / "trees" / "fix"
+    git(repo, "worktree", "add", "-q", "-b", "fix", str(tree))
+    dd = derived_dir(repo / "build", "DerivedData-release", seconds=3 * DAY)
+    spm, in_tree = spm_build(repo), spm_build(tree)
+    assert sw.repo_builds(builds_ctx(tmp_path, free=100 * GIB)).items == 0, "room on the disk: nothing goes"
+    assert sw.repo_builds(builds_ctx(tmp_path, dry=True)).items == 3 and spm.exists()
+    res = sw.repo_builds(builds_ctx(tmp_path))
+    assert res.items == 3 and res.bytes >= 3 * 1024
+    assert not spm.exists() and not in_tree.exists() and not (dd / "Build").exists()
+    assert (dd / "notes.md").exists(), "only what Xcode wrote goes"
+
+
+def test_repo_build_output_that_is_recent_used_or_not_only_output_stays(tmp_path, monkeypatch):
+    repo = code_repo(tmp_path)
+    d = spm_build(repo, seconds=DAY)
+    assert sw.repo_builds(builds_ctx(tmp_path)).items == 0, "changed a day ago"
+    age(d, 3 * DAY)
+    assert sw.repo_builds(builds_ctx(tmp_path, procs=[f"{d}/debug/tool --serve"])).items == 0, "running"
+    assert sw.repo_builds(builds_ctx(tmp_path, procs=None)).items == 0, "ps failed"
+    assert sw.repo_builds(builds_ctx(tmp_path, runner=Runner(tools=()))).items == 0, "no lsof: assume open"
+
+    def kept(why):
+        res = sw.repo_builds(builds_ctx(tmp_path, dry=True))
+        assert res.items == 0 and any(why in line for line in res.lines), res.lines
+        assert sw.repo_builds(builds_ctx(tmp_path)).items == 0 and (d / "debug" / "tool").exists()
+
+    with monkeypatch.context() as m:
+        m.setattr(storage, "launch_references", lambda: f"<string>{repo}/scripts/nightly.sh</string>")
+        kept("LaunchAgent")
+    link = tmp_path / "home" / ".local" / "bin" / "tool"
+    link.parent.mkdir(parents=True)
+    link.symlink_to(d / "debug" / "tool")
+    kept("bin folder")
+    link.unlink()
+    for name, why in (("App.ipa", "archive or installer"), ("signing.p12", "key files")):
+        (d / name).write_text("x")
+        age(d, 3 * DAY)
+        kept(why)
+        (d / name).unlink()
+    (d / "vendor" / ".git").mkdir(parents=True)
+    age(d, 3 * DAY)
+    kept("git checkout")
+    (d / "vendor" / ".git").rmdir()
+    git(repo, "add", "-f", ".build/workspace-state.json")
+    age(d, 3 * DAY)
+    kept("git ")
+    git(repo, "rm", "-q", "--cached", ".build/workspace-state.json")
+    assert sw.repo_builds(builds_ctx(tmp_path)).items == 1, "the same folder goes once nothing holds it"
+
+
+def test_a_repo_build_git_does_not_ignore_or_that_is_no_build_stays(tmp_path):
+    repo = code_repo(tmp_path)
+    (repo / ".gitignore").write_text("")
+    d = spm_build(repo)
+    res = sw.repo_builds(builds_ctx(tmp_path, dry=True))
+    assert res.items == 0 and any("does not ignore" in line for line in res.lines)
+    (repo / ".gitignore").write_text(".build/\nbuild/\n")
+    (d / "workspace-state.json").unlink()
+    (repo / "build").mkdir()
+    (repo / "build" / "site.html").write_text("x")
+    age(d, 3 * DAY)
+    age(repo / "build", 3 * DAY)
+    assert sw.repo_builds(builds_ctx(tmp_path)).items == 0 and d.exists() and (repo / "build" / "site.html").exists()
+
+
+def test_swiftpm_clones_in_a_repo_build_go_clean_and_stay_edited(tmp_path):
+    repo = code_repo(tmp_path)
+    d = spm_build(repo)
+    pkg = d / "checkouts" / "swift-nio-ssl"
+    (pkg / ".git").mkdir(parents=True)
+    (pkg / "server.pem").write_text("test certificate")
+    age(d, 3 * DAY)
+    assert sw.repo_builds(builds_ctx(tmp_path, runner=git_says(" M a.swift"))).items == 0 and d.exists()
+    assert sw.repo_builds(builds_ctx(tmp_path, runner=git_says())).items == 1 and not d.exists()
+
+
+def test_headless_chrome_profiles_go_after_a_day_as_one_line(tmp_path):
+    root = tmp_path / "home" / "Library" / "Caches" / "Google" / "Chrome-headless"
+    for name, seconds in (("scoped_dirA1", 2 * DAY), ("scoped_dirB2", 2 * DAY), ("scoped_dirC3", H), ("Default", 9 * DAY)):
+        (root / name).mkdir(parents=True)
+        (root / name / "Cookies").write_bytes(b"0" * 10)
+        age(root / name, seconds)
+    assert sw.headless_profiles(make_ctx(tmp_path, procs=[f"chrome --user-data-dir={root}/scoped_dirA1"])).items == 1
+    res = sw.headless_profiles(make_ctx(tmp_path))
+    assert res.items == 1 and len(res.lines) == 1
+    assert sorted(x.name for x in root.iterdir()) == ["Default", "scoped_dirC3"]
+
+
+def test_old_maestro_reports_go_sooner_when_the_disk_is_low(tmp_path):
+    root = tmp_path / "home" / ".maestro" / "tests"
+    for name, seconds in (("2026-01-01_101112", 20 * DAY), ("2026-01-10_101112", 5 * DAY), ("mine", 90 * DAY)):
+        (root / name).mkdir(parents=True)
+        (root / name / "maestro.log").write_text("x")
+        age(root / name, seconds)
+    assert sw.test_reports(make_ctx(tmp_path)).items == 1
+    assert sw.test_reports(make_ctx(tmp_path, free=15 * GIB)).items == 1
+    assert [x.name for x in root.iterdir()] == ["mine"]
+
+
 def test_codex_runtime_install_leftovers(tmp_path):
     root = tmp_path / "home" / ".cache" / "codex-runtimes"
     old, new, named, other = (root / n for n in ("codex-runtime-install-a", "codex-runtime-install-b",
@@ -784,6 +916,15 @@ def test_an_idle_docker_desktop_update_download_goes(tmp_path):
     res = sw.app_caches(make_ctx(tmp_path, tmp_roots=[u / "T"]))
     assert res.items == 1 and not d.exists()
 
+
+
+def test_an_abandoned_docker_installer_download_goes(tmp_path):
+    d = tmp_path / "home" / "Library" / "Application Support" / "com.docker.install" / "in_progress"
+    d.mkdir(parents=True)
+    (d / "Docker.app.tar").write_bytes(b"0" * 64)
+    age(d, 3 * DAY)
+    assert sw.app_caches(make_ctx(tmp_path)).items == 0
+    assert sw.app_caches(make_ctx(tmp_path, free=15 * GIB)).items == 1 and not d.exists()
 
 
 def test_under_urgent_free_an_update_download_idle_one_day_goes(tmp_path):
