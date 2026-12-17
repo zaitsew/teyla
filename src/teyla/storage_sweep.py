@@ -140,9 +140,12 @@ def _tool_path() -> str:
 
 
 def run_command(cmd: list[str], timeout: int = 600) -> tuple[int, str]:
+    """Run a tool for the sweep. GIT_OPTIONAL_LOCKS=0: a plain `git status` rewrites the index of every
+    package checkout, and `idle()` then reads the folder as just used. Each dry sweep (the report, the
+    attention page) restarted the clock that way, and a stale build never went (2026-12-17: 8.5 GB)."""
     try:
         r = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout,
-                           env={**os.environ, "PATH": _tool_path()})
+                           env={**os.environ, "PATH": _tool_path(), "GIT_OPTIONAL_LOCKS": "0"})
     except subprocess.TimeoutExpired:
         return 124, ""
     except OSError as e:
@@ -532,8 +535,11 @@ def temp_dirs(ctx: Ctx) -> Result:
         if not pytest_run and in_checkout(d, [d]):
             keep(d, "it is a git checkout")
             continue
+        if ctx.named(d):
+            keep(d, "a running process names it, or ps cannot list processes")
+            continue
         if not idle(ctx, d, minutes):
-            keep(d, f"used in the last {hours}h")
+            keep(d, f"changed in the last {hours}h")
             continue
         why = _holds_keys_or_mount(ctx, d)
         if why:
