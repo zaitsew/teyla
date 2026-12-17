@@ -626,7 +626,8 @@ def code_repo(tmp_path, name="app") -> pathlib.Path:
 
 
 def git(repo, *args):
-    rc, out = sw.run_command(["git", "-C", str(repo), "-c", "user.name=t", "-c", "user.email=t@example.com", *args])
+    rc, out = sw.run_command(["git", "-C", str(repo), "-c", "user.name=t", "-c", "user.email=t@example.com",
+                              "-c", "commit.gpgsign=false", *args])
     assert rc == 0, out
 
 
@@ -634,7 +635,7 @@ def spm_build(repo: pathlib.Path, seconds=3 * DAY) -> pathlib.Path:
     d = repo / ".build"
     (d / "debug").mkdir(parents=True)
     (d / "debug" / "tool").write_bytes(b"0" * 1024)
-    (d / "workspace-state.json").write_text("{}")
+    (d / "workspace-state.json").write_text('{"object": {}, "version": 7}')
     age(d, seconds)
     return d
 
@@ -710,6 +711,88 @@ def test_a_repo_build_git_does_not_ignore_or_that_is_no_build_stays(tmp_path):
     age(d, 3 * DAY)
     age(repo / "build", 3 * DAY)
     assert sw.repo_builds(builds_ctx(tmp_path)).items == 0 and d.exists() and (repo / "build" / "site.html").exists()
+
+
+def test_a_dot_build_folder_swiftpm_did_not_write_stays(tmp_path):
+    repo = code_repo(tmp_path)
+    d = spm_build(repo)
+    for text in (None, "[]", '{"version": 1}', "not json"):
+        (d / "workspace-state.json").unlink(missing_ok=True)
+        (d / "debug.yaml").write_text("mine")
+        if text:
+            (d / "workspace-state.json").write_text(text)
+        age(d, 3 * DAY)
+        assert sw.repo_builds(builds_ctx(tmp_path)).items == 0 and (d / "debug.yaml").exists()
+
+
+def test_debug_symbols_stay_and_the_rest_of_the_build_goes_once(tmp_path):
+    repo = code_repo(tmp_path)
+    dd = derived_dir(repo / "build", "DerivedData-release", seconds=3 * DAY)
+    sym = dd / "Build" / "Products" / "Release" / "App.app.dSYM" / "Contents"
+    sym.mkdir(parents=True)
+    (sym / "Info.plist").write_text("symbols")
+    age(dd, 3 * DAY)
+    assert sw.repo_builds(builds_ctx(tmp_path)).items == 1
+    assert (sym / "Info.plist").read_text() == "symbols"
+    assert not (dd / "Build" / "Products" / "app.o").exists() and not (dd / "Logs").exists()
+    age(dd, 3 * DAY)
+    assert sw.repo_builds(builds_ctx(tmp_path, dry=True)).items == 0, "nothing but symbols is left"
+
+
+def test_a_volume_mounted_on_a_build_component_or_in_a_report_is_not_emptied(tmp_path):
+    repo = code_repo(tmp_path)
+    dd = derived_dir(repo / "build", "DerivedData", seconds=3 * DAY)
+    shots = tmp_path / "home" / ".maestro" / "tests" / "2026-01-01_101112" / "screenshots"
+    shots.mkdir(parents=True)
+    (shots / "a.png").write_text("x")
+    age(shots.parent, 30 * DAY)
+    mounted = {str(dd / "Build"), str(shots)}
+    ctx = builds_ctx(tmp_path)
+    ctx.dev = lambda p: 2 if any(str(p) == m or str(p).startswith(m + os.sep) for m in mounted) else 1
+    assert sw.repo_builds(ctx).items == 0 and (dd / "Build" / "Products" / "app.o").exists()
+    assert sw.test_reports(ctx).items == 0 and (shots / "a.png").exists()
+
+
+def test_a_build_a_job_names_relative_to_the_repo_or_that_starts_while_measured_stays(tmp_path, monkeypatch):
+    repo = code_repo(tmp_path)
+    dd = derived_dir(repo / "build", "DerivedData", seconds=3 * DAY)
+    with monkeypatch.context() as m:
+        m.setattr(storage, "launch_references",
+                  lambda: f"<string>{repo}</string><string>build/DerivedData/Build/Products/helper</string>")
+        assert sw.repo_builds(builds_ctx(tmp_path)).items == 0
+    ctx = builds_ctx(tmp_path)
+
+    def du(path):
+        os.utime(dd / "Build" / "Products" / "app.o", (NOW, NOW))
+        return 1
+    ctx.du = du
+    assert sw.repo_builds(ctx).items == 0 and (dd / "Build" / "Products" / "app.o").exists()
+
+
+def test_a_package_clone_with_a_stash_or_its_own_commit_keeps_the_build(tmp_path):
+    """Real git: `git status` is clean in both cases."""
+    repo = code_repo(tmp_path)
+    origin = code_repo(tmp_path / "up", "pkg")
+    d = spm_build(repo)
+    pkg = d / "checkouts" / "pkg"
+    pkg.parent.mkdir()
+    assert sw.run_command(["git", "clone", "-q", str(origin), str(pkg)])[0] == 0
+
+    class R(Runner):
+        def run(self, cmd, timeout=600):
+            return sw.run_command(cmd, timeout) if cmd[0] == "git" else (1, "")
+
+    def items(**kw):
+        age(d, 3 * DAY)
+        return sw.repo_builds(builds_ctx(tmp_path, runner=R(tools={"lsof"}), **kw)).items
+
+    assert items(dry=True) == 1
+    (pkg / ".gitignore").write_text("patched")
+    git(pkg, "stash", "-q")
+    assert items() == 0
+    git(pkg, "stash", "pop", "-q")
+    git(pkg, "commit", "-q", "-am", "local fix")
+    assert items() == 0 and pkg.exists()
 
 
 def test_swiftpm_clones_in_a_repo_build_go_clean_and_stay_edited(tmp_path):

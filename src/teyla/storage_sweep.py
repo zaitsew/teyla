@@ -35,7 +35,8 @@ covers idle simulators. This sweeps the rest, each category with its own age and
                    daily use keeps every old build (2026-12-17: 24 GB). Of a DerivedData folder only what
                    Xcode wrote goes. One stays when a process, a LaunchAgent or a link in a bin folder
                    uses it, and when it holds open files, a tracked file, an archive or installer, key
-                   files, a git checkout or an edited package
+                   files, a git checkout or an edited package. Debug symbols (*.dSYM) always stay: they
+                   may be the only match for a build that shipped
 - codex runtimes   ~/.cache/codex-runtimes/codex-runtime-install-* an update left, >= sweep_codex_days (2)
 - app caches       in ~/Library/Caches: Playwright browser revisions older than the newest of the same
                    browser that no installed Playwright pins (`.links`), and app-updater downloads (`*.ShipIt/update.*`, `*-updater`,
@@ -723,6 +724,12 @@ def _edited_checkouts(ctx: Ctx, home: pathlib.Path, strict: bool = False) -> boo
                            *(["--ignored=matching"] if strict else [])], 60)
         if rc != 0 or out.strip():
             return True
+        if strict:   # a stash or a commit only this clone has is work too, and `git status` is silent on it
+            for ask in (["for-each-ref", "refs/stash"],
+                        ["rev-list", "--max-count=1", "HEAD", "--branches", "--not", "--remotes", "--tags"]):
+                rc, out = ctx.run(["git", "-C", str(c), *ask], 60)
+                if rc != 0 or out.strip():
+                    return True
     return False
 
 
@@ -761,9 +768,8 @@ def derived_data(ctx: Ctx) -> Result:
 # --- repo builds ----------------------------------------------------------------------------
 
 BUILD_DEPTH = 5   # <repo>/apps/mac/build/DerivedData-release is 4 levels down
-SPM_BUILD_MARKS = ("workspace-state.json", "build.db", "debug.yaml", "release.yaml", "manifest.pif")
-# A rebuild is not the same file as one that shipped. Not .dSYM: every release build writes one, and
-# an archive carries its own.
+# A rebuild is not the same file as one that shipped, so one of these keeps the whole folder. Every
+# release build writes a .dSYM: those stay where they are and the rest goes (`_symbols`).
 KEPT_PRODUCTS = tuple(x for x in storage.SHIPPED_SUFFIXES if x != ".dSYM")
 BIN_DIRS = (".local/bin", "bin", ".bun/bin", "/usr/local/bin", "/opt/homebrew/bin")
 
@@ -778,6 +784,35 @@ def _checkouts(ctx: Ctx) -> list[pathlib.Path]:
         if rc == 0:
             found += [pathlib.Path(w["worktree"]) for w in storage._parse_worktrees(out)[1:] if w.get("worktree")]
     return [d for d in dict.fromkeys(found) if d.is_dir()]
+
+
+def _swiftpm_wrote(d: pathlib.Path) -> bool:
+    """`d` holds the state file every `swift build` writes; a `.build` of another tool does not."""
+    try:
+        state = json.loads((d / "workspace-state.json").read_text())
+    except (OSError, ValueError):
+        return False
+    return isinstance(state, dict) and {"object", "version"} <= state.keys()
+
+
+def _symbols(parts) -> list[pathlib.Path]:
+    """The *.dSYM bundles in `parts`, outside the folders SwiftPM downloads packages to."""
+    found = []
+    for part in parts:
+        for dirpath, dirnames, _ in os.walk(part):
+            found += [pathlib.Path(dirpath, n) for n in dirnames if n.endswith(".dSYM")]
+            dirnames[:] = [n for n in dirnames if not n.endswith(".dSYM") and not _spm_clone(dirpath, n)
+                           and not (n == "artifacts" and os.path.basename(dirpath) in SPM_HOMES)]
+    return found
+
+
+def _around(part: pathlib.Path, kept: list[pathlib.Path]) -> list[pathlib.Path]:
+    """What to remove so that everything in `part` goes except `kept` and the folders leading to it."""
+    if part in kept:
+        return []
+    if part.is_symlink() or not any(part in k.parents for k in kept):
+        return [part]
+    return [x for child in sorted(part.iterdir()) for x in _around(child, kept)]
 
 
 def _build_dirs(checkout: pathlib.Path) -> list[tuple[pathlib.Path, list[pathlib.Path]]]:
@@ -797,7 +832,7 @@ def _build_dirs(checkout: pathlib.Path) -> list[tuple[pathlib.Path, list[pathlib
                     os.path.lexists(d / x) for x in DD_SIBLINGS):
                 found.append((d, [d / x for x in DD_PARTS if os.path.lexists(d / x)]))
             elif n == ".build":
-                if any((d / x).exists() for x in SPM_BUILD_MARKS):
+                if _swiftpm_wrote(d):
                     found.append((d, [d]))
             elif len(d.parts) - base < BUILD_DEPTH:
                 keep.append(n)
@@ -828,13 +863,16 @@ def repo_builds(ctx: Ctx) -> Result:
     r = Result("repo builds")
     if ctx.free >= ctx.cfg["urgent_free_gb"] * GIB:
         return r
-    launched, bins = storage.launch_references(), _bin_targets(ctx)
+    launched, bins, minutes = storage.launch_references(), _bin_targets(ctx), ctx.cfg["build_days"] * 1440
 
     def why_kept(checkout, d, parts) -> str:
         rel = str(d.relative_to(checkout))
         # A routine may run a tool out of its repo's `.build`; nothing runs out of DerivedData by itself.
         owner = checkout if d.name == ".build" else d
         if any(storage._names(launched, p) for p in {str(owner), os.path.realpath(owner)}):
+            return "a LaunchAgent or Teyla wrapper names it"
+        # A job that starts in the repo may name the folder relative to it.
+        if rel in launched and storage._names(launched, str(checkout)):
             return "a LaunchAgent or Teyla wrapper names it"
         real = os.path.realpath(d) + os.sep
         if any(b.startswith(real) for b in bins):
@@ -848,6 +886,8 @@ def repo_builds(ctx: Ctx) -> Result:
             return "it holds a git checkout"
         if _holds_product(parts):
             return "it holds an archive or installer"
+        if any(ctx.mount_point(p) for p in parts):
+            return "it holds a mount point"
         why = next(filter(None, (_holds_keys_or_mount(ctx, p) for p in parts if p.is_dir())), "")
         if why:
             return why
@@ -857,7 +897,7 @@ def repo_builds(ctx: Ctx) -> Result:
 
     for checkout in _checkouts(ctx):
         for d, parts in _build_dirs(checkout):
-            if ctx.mount_point(d) or not idle(ctx, d, ctx.cfg["build_days"] * 1440):
+            if ctx.mount_point(d) or not idle(ctx, d, minutes):
                 continue
             label = f"build output {d}"
             why = why_kept(checkout, d, parts)
@@ -865,8 +905,15 @@ def repo_builds(ctx: Ctx) -> Result:
                 if ctx.dry:
                     r.lines.append(f"kept {label}: {why}")
                 continue
-            size = ctx.size(*parts)
-            if not ctx.dry and not all([_rm(p) for p in parts]):
+            kept = _symbols(parts)
+            going = [x for p in parts for x in _around(p, kept)]
+            if not going:
+                continue   # an earlier sweep left only the debug symbols
+            size = ctx.size(*going)
+            # Measuring takes seconds: a build may have started since the first check.
+            if not idle(ctx, d, minutes) or (not ctx.dry and _open_files(ctx, d)):
+                continue
+            if not ctx.dry and not all([_rm(p) for p in going]):
                 r.lines.append(f"could not remove all of {label}")
                 continue
             if not ctx.dry:
@@ -1026,7 +1073,8 @@ def _leftover_runs(ctx: Ctx, name: str, what: str, root: pathlib.Path, matches: 
     if root.is_symlink() or not root.is_dir():
         return r
     old = [d for d in sorted(root.iterdir())
-           if matches(d.name) and not d.is_symlink() and d.is_dir() and idle(ctx, d, minutes)]
+           if matches(d.name) and not d.is_symlink() and d.is_dir() and idle(ctx, d, minutes)
+           and not ctx.mount_point(d) and not _holds_keys_or_mount(ctx, d)]
     for d in old:
         size = ctx.size(d)
         if ctx.dry or _rm(d):
