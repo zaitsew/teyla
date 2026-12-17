@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 0.68.0 — 2026-12-17
+
 ### Added
 
 - **`teyla storage sweep` removes old build output in repos you still use.** Under `storage.sweep_urgent_free_gb` (20) free, git-ignored DerivedData and SwiftPM `.build` folders in the repos under `code_root` and in their worktrees go when the folder itself has not changed for `storage.sweep_build_days` (2). `storage clean` waits until the whole repo is idle for 14 days, so active repos had kept 24 GB of old builds on 2026-12-17. A folder stays when a process, a LaunchAgent or a link in a bin folder uses it, and when it holds open files, tracked files, an archive or installer, key files, a git checkout, or a package checkout with edits, a stash or its own commits. Debug symbols (`*.dSYM`) always stay.
