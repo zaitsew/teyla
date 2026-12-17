@@ -730,10 +730,14 @@ def _edited_checkouts(ctx: Ctx, home: pathlib.Path, strict: bool = False) -> boo
                 rc, out = ctx.run(["git", "-C", str(c), *ask], 60)
                 if rc != 0 or out.strip():
                     return True
-            # A tag or a moved remote ref can hide a commit made here; the history of HEAD cannot.
-            # SwiftPM itself only clones, checks out and resets.
+            # A tag or a moved remote ref can hide a commit made here; the history of HEAD cannot, while
+            # it still reaches back to the clone. SwiftPM itself only clones, checks out and resets.
             rc, out = ctx.run(["git", "-C", str(c), "log", "-g", "--format=%gs", "HEAD"], 60)
-            if rc != 0 or any(not x.startswith(("clone:", "checkout:", "reset:")) for x in out.splitlines() if x):
+            steps = out.split("\n") if rc == 0 else []
+            while steps and not steps[-1]:
+                steps.pop()
+            if not steps or not steps[-1].startswith("clone:") or any(
+                    not x.startswith(("clone:", "checkout:", "reset:")) for x in steps):
                 return True
     return False
 
@@ -926,7 +930,9 @@ def repo_builds(ctx: Ctx) -> Result:
                 if ctx.dry:
                     r.lines.append(f"kept {label}: {why}")
                 continue
-            if not idle(ctx, d, minutes) or any(_has_mount(ctx, x) for x in going):
+            if not idle(ctx, d, minutes) or any(_has_mount(ctx, p) for p in [d, *parts]):
+                continue
+            if not ctx.dry and _open_files(ctx, d):
                 continue
             if not ctx.dry and not all([_rm(p) for p in going]):
                 r.lines.append(f"could not remove all of {label}")

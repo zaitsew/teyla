@@ -394,6 +394,8 @@ class GitRunner(Runner):
         self.calls.append(list(cmd))
         if cmd[0] == "git" and "ls-files" in cmd:
             return (0, cmd[-1] + "\n") if self.tracked else (1, "error: pathspec did not match")
+        if cmd[0] == "git" and "log" in cmd:
+            return 0, "checkout: moving from main to v1\nclone: from /mirror\n"
         if cmd[0] == "git":
             return self.status
         return 1, ""
@@ -792,6 +794,8 @@ def test_a_package_clone_with_a_stash_or_its_own_commit_keeps_the_build(tmp_path
     assert items() == 0 and pkg.exists()
     git(pkg, "tag", "mine")
     assert items() == 0 and pkg.exists(), "a local tag does not make the commit public"
+    git(pkg, "reflog", "expire", "--expire=now", "--all")
+    assert items() == 0 and pkg.exists(), "no history left: nothing says where the commit came from"
 
 
 def test_a_volume_mounted_while_sizes_are_measured_is_not_emptied(tmp_path):
