@@ -4,7 +4,7 @@
 
 ### Added
 
-- **`teyla storage sweep` removes old build output in repos you still use.** Under `storage.sweep_urgent_free_gb` (20) free, git-ignored DerivedData and SwiftPM `.build` folders in the repos under `code_root` and in their worktrees go when the folder itself has not changed for `storage.sweep_build_days` (2). `storage clean` waits until the whole repo is idle for 14 days, so active repos had kept 24 GB of old builds on 2026-12-17. A folder stays when a process, a LaunchAgent or a link in a bin folder uses it, and when it holds open files, tracked files, an archive or installer, key files, a git checkout or an edited package.
+- **`teyla storage sweep` removes old build output in repos you still use.** Under `storage.sweep_urgent_free_gb` (20) free, git-ignored DerivedData and SwiftPM `.build` folders in the repos under `code_root` and in their worktrees go when the folder itself has not changed for `storage.sweep_build_days` (2). `storage clean` waits until the whole repo is idle for 14 days, so active repos had kept 24 GB of old builds on 2026-12-17. A folder stays when a process, a LaunchAgent or a link in a bin folder uses it, and when it holds open files, tracked files, an archive or installer, key files, a git checkout, or a package checkout with edits, a stash or its own commits. Debug symbols (`*.dSYM`) always stay.
 - **The sweep also takes** the profiles headless Chrome leaves (`Chrome-headless/scoped_dir*`, idle 1 day), an abandoned Docker Desktop installer download, and Maestro test reports older than `storage.sweep_log_days` (14; 3 days under `sweep_urgent_free_gb`).
 
 ### Fixed

@@ -394,6 +394,10 @@ class GitRunner(Runner):
         self.calls.append(list(cmd))
         if cmd[0] == "git" and "ls-files" in cmd:
             return (0, cmd[-1] + "\n") if self.tracked else (1, "error: pathspec did not match")
+        if cmd[0] == "git" and "log" in cmd:
+            return 0, "checkout: moving from main to v1\nclone: from /mirror\n"
+        if cmd[0] == "git" and ("config" in cmd or "rev-parse" in cmd):
+            return 0, "/" if "config" in cmd else "1a2b3c"
         if cmd[0] == "git":
             return self.status
         return 1, ""
@@ -466,11 +470,8 @@ def test_a_dry_sweep_does_not_restart_the_idle_clock_of_a_build_with_packages(tm
     """Real git: `git status` on a checkout whose files moved rewrites its index unless told not to."""
     d = verify_dir(tmp_path / "tmp", "app-verify")
     pkg = d / "SourcePackages" / "checkouts" / "pkg"
-    pkg.mkdir(parents=True)
-    (pkg / "a.swift").write_text("let a = 1\n")
-    git = ["git", "-C", str(pkg), "-c", "user.name=t", "-c", "user.email=t@example.com", "-c", "commit.gpgsign=false"]
-    for args in (["init", "-q"], ["add", "."], ["commit", "-q", "-m", "x"], ["update-ref", "refs/tags/v1", "HEAD"]):
-        assert sw.run_command([*git, *args])[0] == 0
+    pkg.parent.mkdir(parents=True)
+    assert sw.run_command(["git", "clone", "-q", str(code_repo(tmp_path / "up", "pkg")), str(pkg)])[0] == 0
     age(d, 2 * DAY)
     before = {p: p.lstat().st_mtime for p in [d, *d.rglob("*")]}
 
@@ -635,7 +636,7 @@ def spm_build(repo: pathlib.Path, seconds=3 * DAY) -> pathlib.Path:
     d = repo / ".build"
     (d / "debug").mkdir(parents=True)
     (d / "debug" / "tool").write_bytes(b"0" * 1024)
-    (d / "workspace-state.json").write_text('{"object": {}, "version": 7}')
+    (d / "workspace-state.json").write_text('{"object": {"artifacts": [], "dependencies": []}, "version": 7}')
     age(d, seconds)
     return d
 
@@ -716,7 +717,7 @@ def test_a_repo_build_git_does_not_ignore_or_that_is_no_build_stays(tmp_path):
 def test_a_dot_build_folder_swiftpm_did_not_write_stays(tmp_path):
     repo = code_repo(tmp_path)
     d = spm_build(repo)
-    for text in (None, "[]", '{"version": 1}', "not json"):
+    for text in (None, "[]", '{"version": 1}', '{"version": 1, "object": {"rows": []}}', "not json"):
         (d / "workspace-state.json").unlink(missing_ok=True)
         (d / "debug.yaml").write_text("mine")
         if text:
@@ -793,6 +794,27 @@ def test_a_package_clone_with_a_stash_or_its_own_commit_keeps_the_build(tmp_path
     git(pkg, "stash", "pop", "-q")
     git(pkg, "commit", "-q", "-am", "local fix")
     assert items() == 0 and pkg.exists()
+    git(pkg, "tag", "mine")
+    assert items() == 0 and pkg.exists(), "a local tag does not make the commit public"
+    git(pkg, "reset", "-q", "--hard", "HEAD~1")
+    git(pkg, "reflog", "delete", "HEAD@{1}")
+    assert items() == 0 and pkg.exists(), "the mirror does not hold what the tag names"
+    git(pkg, "reflog", "expire", "--expire=now", "--all")
+    assert items() == 0 and pkg.exists(), "no history left: nothing says where the commit came from"
+
+
+def test_a_volume_mounted_while_sizes_are_measured_is_not_emptied(tmp_path):
+    repo = code_repo(tmp_path)
+    dd = derived_dir(repo / "build", "DerivedData", seconds=3 * DAY)
+    shots = tmp_path / "home" / ".maestro" / "tests" / "2026-01-01_101112" / "screenshots"
+    shots.mkdir(parents=True)
+    (shots / "a.png").write_text("x")
+    age(shots.parent, 30 * DAY)
+    for run, inside in ((sw.repo_builds, dd / "Build"), (sw.test_reports, shots)):
+        ctx, mounted = builds_ctx(tmp_path), []
+        ctx.du = lambda path: mounted.append(str(inside)) or 1
+        ctx.dev = lambda p: 2 if any(str(p) == m or str(p).startswith(m + os.sep) for m in mounted) else 1
+        assert run(ctx).items == 0 and mounted and any(inside.iterdir())
 
 
 def test_swiftpm_clones_in_a_repo_build_go_clean_and_stay_edited(tmp_path):

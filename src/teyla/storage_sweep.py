@@ -706,6 +706,26 @@ def simulators(ctx: Ctx) -> Result:
 
 # --- Xcode DerivedData ----------------------------------------------------------------------
 
+def _own_work(ctx: Ctx, clone: pathlib.Path) -> bool:
+    """`clone` holds a stash or a commit only it has, which `git status` is silent on. SwiftPM clones each
+    package from a mirror on this disk: every commit a branch, a tag or HEAD names must be in that mirror,
+    and HEAD's history must be what SwiftPM does (clone, checkout, reset). Anything git cannot answer is work."""
+    def ask(*args, at=clone) -> str | None:
+        rc, out = ctx.run(["git", "-C", str(at), *args], 60)
+        return out.strip() if rc == 0 else None
+
+    if ask("for-each-ref", "refs/stash") != "":
+        return True
+    steps = (ask("log", "-g", "--format=%gs", "HEAD") or "").splitlines()
+    if not steps or not all(x.startswith(("clone:", "checkout:", "reset:")) for x in steps):
+        return True
+    mirror, head = ask("config", "remote.origin.url"), ask("rev-parse", "HEAD")
+    refs = ask("for-each-ref", "--format=%(objectname)", "refs/heads", "refs/tags")
+    if not mirror or not os.path.isabs(mirror) or not os.path.isdir(mirror) or not head or refs is None:
+        return True
+    return ask("rev-list", "--no-walk", "--quiet", head, *refs.split(), at=pathlib.Path(mirror)) is None
+
+
 def _edited_checkouts(ctx: Ctx, home: pathlib.Path, strict: bool = False) -> bool:
     """A Swift package checkout in `home` (one of SPM_HOMES) has uncommitted changes, or git cannot tell. `strict` (the
     temp sweeps, which skip the key-file check inside the clones): an entry in checkouts/ that is not a
@@ -724,12 +744,8 @@ def _edited_checkouts(ctx: Ctx, home: pathlib.Path, strict: bool = False) -> boo
                            *(["--ignored=matching"] if strict else [])], 60)
         if rc != 0 or out.strip():
             return True
-        if strict:   # a stash or a commit only this clone has is work too, and `git status` is silent on it
-            for ask in (["for-each-ref", "refs/stash"],
-                        ["rev-list", "--max-count=1", "HEAD", "--branches", "--not", "--remotes", "--tags"]):
-                rc, out = ctx.run(["git", "-C", str(c), *ask], 60)
-                if rc != 0 or out.strip():
-                    return True
+        if strict and _own_work(ctx, c):
+            return True
     return False
 
 
@@ -792,17 +808,24 @@ def _swiftpm_wrote(d: pathlib.Path) -> bool:
         state = json.loads((d / "workspace-state.json").read_text())
     except (OSError, ValueError):
         return False
-    return isinstance(state, dict) and {"object", "version"} <= state.keys()
+    found = state.get("object") if isinstance(state, dict) and "version" in state else None
+    return isinstance(found, dict) and all(isinstance(found.get(k), list) for k in ("artifacts", "dependencies"))
+
+
+def _has_mount(ctx: Ctx, d) -> bool:
+    """`d` is a mount point or holds one, as of now."""
+    return ctx.mount_point(d) or any(
+        not os.path.islink(os.path.join(dirpath, n)) and ctx.mount_point(os.path.join(dirpath, n))
+        for dirpath, dirnames, _ in os.walk(d) for n in dirnames)
 
 
 def _symbols(parts) -> list[pathlib.Path]:
-    """The *.dSYM bundles in `parts`, outside the folders SwiftPM downloads packages to."""
+    """The *.dSYM bundles in `parts`, outside SwiftPM's clones."""
     found = []
     for part in parts:
         for dirpath, dirnames, _ in os.walk(part):
             found += [pathlib.Path(dirpath, n) for n in dirnames if n.endswith(".dSYM")]
-            dirnames[:] = [n for n in dirnames if not n.endswith(".dSYM") and not _spm_clone(dirpath, n)
-                           and not (n == "artifacts" and os.path.basename(dirpath) in SPM_HOMES)]
+            dirnames[:] = [n for n in dirnames if not n.endswith(".dSYM") and not _spm_clone(dirpath, n)]
     return found
 
 
@@ -900,18 +923,23 @@ def repo_builds(ctx: Ctx) -> Result:
             if ctx.mount_point(d) or not idle(ctx, d, minutes):
                 continue
             label = f"build output {d}"
+            try:
+                kept = _symbols(parts)
+                going = [x for p in parts for x in _around(p, kept)]
+            except OSError:
+                continue   # something else is removing it right now
+            if not going:
+                continue   # an earlier sweep left only the debug symbols
+            # Measure first, it takes seconds: the checks then stand right before the removal.
+            size = ctx.size(*going)
             why = why_kept(checkout, d, parts)
             if why:
                 if ctx.dry:
                     r.lines.append(f"kept {label}: {why}")
                 continue
-            kept = _symbols(parts)
-            going = [x for p in parts for x in _around(p, kept)]
-            if not going:
-                continue   # an earlier sweep left only the debug symbols
-            size = ctx.size(*going)
-            # Measuring takes seconds: a build may have started since the first check.
-            if not idle(ctx, d, minutes) or (not ctx.dry and _open_files(ctx, d)):
+            if not ctx.dry and _open_files(ctx, d):
+                continue
+            if not idle(ctx, d, minutes) or any(_has_mount(ctx, p) for p in [d, *parts]):
                 continue
             if not ctx.dry and not all([_rm(p) for p in going]):
                 r.lines.append(f"could not remove all of {label}")
@@ -1074,9 +1102,11 @@ def _leftover_runs(ctx: Ctx, name: str, what: str, root: pathlib.Path, matches: 
         return r
     old = [d for d in sorted(root.iterdir())
            if matches(d.name) and not d.is_symlink() and d.is_dir() and idle(ctx, d, minutes)
-           and not ctx.mount_point(d) and not _holds_keys_or_mount(ctx, d)]
+           and not _holds_keys_or_mount(ctx, d)]
     for d in old:
         size = ctx.size(d)
+        if _has_mount(ctx, d):   # right before the removal: measuring the others took a while
+            continue
         if ctx.dry or _rm(d):
             r.bytes += size
             r.items += 1
