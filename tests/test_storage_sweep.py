@@ -462,6 +462,30 @@ def test_a_verify_dir_with_clean_swift_packages_goes_and_an_edited_one_stays(tmp
     assert not clean.exists() and edited.exists() and res.items == 1
 
 
+def test_a_dry_sweep_does_not_restart_the_idle_clock_of_a_build_with_packages(tmp_path):
+    """Real git: `git status` on a checkout whose files moved rewrites its index unless told not to."""
+    d = verify_dir(tmp_path / "tmp", "app-verify")
+    pkg = d / "SourcePackages" / "checkouts" / "pkg"
+    pkg.mkdir(parents=True)
+    (pkg / "a.swift").write_text("let a = 1\n")
+    git = ["git", "-C", str(pkg), "-c", "user.name=t", "-c", "user.email=t@example.com"]
+    for args in (["init", "-q"], ["add", "."], ["commit", "-q", "-m", "x"]):
+        assert sw.run_command([*git, *args])[0] == 0
+    age(d, 2 * DAY)
+    before = {p: p.lstat().st_mtime for p in [d, *d.rglob("*")]}
+
+    class R(Runner):
+        def run(self, cmd, timeout=600):
+            self.calls.append(list(cmd))
+            return sw.run_command(cmd, timeout) if cmd[0] == "git" else (1, "")
+
+    runner = R(tools={"lsof"})
+    assert sw.temp_dirs(make_ctx(tmp_path, dry=True, runner=runner)).items == 1
+    assert any("status" in c for c in runner.ran("git")), "the packages were not checked"
+    assert {p: p.lstat().st_mtime for p in [d, *d.rglob("*")]} == before
+    assert sw.temp_dirs(make_ctx(tmp_path, runner=runner)).items == 1 and not d.exists()
+
+
 def pytest_run(base: pathlib.Path, n: int, seconds=2 * DAY) -> pathlib.Path:
     d = base / f"pytest-{n}"
     (d / "test_x0").mkdir(parents=True)

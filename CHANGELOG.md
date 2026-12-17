@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+### Fixed
+
+- **`teyla storage sweep` removes stale temp builds that hold Swift packages again.** Every dry sweep (the storage report, the attention page) ran `git status` on the package checkouts, which rewrote their indexes, so the next real sweep read the folder as used in the last hours and kept it. On 2026-12-17 four such builds, 8.5 GB, stayed while the disk was under 10 GB free. The sweep now runs git with `GIT_OPTIONAL_LOCKS=0`. A dry run also says whether a kept folder changed recently or a running process names it; both used to read "used in the last 2h".
+
 ## 0.67.0 — 2026-12-13
 
 ### Added
