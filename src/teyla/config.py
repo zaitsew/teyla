@@ -199,7 +199,7 @@ DEFAULTS = {
                 "sim_idle_min": 30, "sim_max_booted": 3, "sim_prune_pattern": "", "sim_prune_days": 3,
                 # `teyla storage sweep`: what agent work leaves in temp, caches and logs.
                 "sweep_temp_hours": 24, "sweep_release_days": 3, "sweep_urgent_free_gb": 20,
-                "sweep_sim_days": 7, "sweep_derived_days": 14, "sweep_codex_days": 2, "sweep_grok_days": 14,
+                "sweep_sim_days": 7, "sweep_derived_days": 14, "sweep_build_days": 2, "sweep_codex_days": 2, "sweep_grok_days": 14,
                 "sweep_log_days": 14, "sweep_docker_days": 7, "sweep_log_max_mb": 50,
                 "sweep_log_glob": "*.log", "docker_superseded_repos": [], "volumes": [], "volumes_required": [],
                 "when_detached": "fallback", "fallback_min_free_gb": 30,

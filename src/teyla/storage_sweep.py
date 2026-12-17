@@ -29,14 +29,26 @@ covers idle simulators. This sweeps the rest, each category with its own age and
                    (7); with the pattern empty (the default) none
 - DerivedData      ~/Library/Developer/Xcode/DerivedData/<project> idle >= sweep_derived_days (14);
                    a folder without info.plist is a cache every project shares and stays
+- repo builds      under sweep_urgent_free_gb free only: git-ignored DerivedData folders and SwiftPM `.build`
+                   folders in the repos under code_root and their worktrees, when the folder itself is idle >=
+                   sweep_build_days (2). `storage clean` waits for the whole repo to be idle, so a repo in
+                   daily use keeps every old build (2026-12-17: 24 GB). Of a DerivedData folder only what
+                   Xcode wrote goes. One stays when a process, a LaunchAgent or a link in a bin folder
+                   uses it, and when it holds open files, a tracked file, an archive or installer, key
+                   files, a git checkout or an edited package. Debug symbols (*.dSYM) always stay: they
+                   may be the only match for a build that shipped
 - codex runtimes   ~/.cache/codex-runtimes/codex-runtime-install-* an update left, >= sweep_codex_days (2)
 - app caches       in ~/Library/Caches: Playwright browser revisions older than the newest of the same
                    browser that no installed Playwright pins (`.links`), and app-updater downloads (`*.ShipIt/update.*`, `*-updater`,
-                   $TMPDIR/DockerDesktopUpdates), each idle >= sweep_app_cache_days (7) and named by no process;
+                   $TMPDIR/DockerDesktopUpdates, com.docker.install/in_progress), each idle >= sweep_app_cache_days (7) and named by no process;
                    under sweep_urgent_free_gb free, idle 1 day is enough (the app downloads its update again).
                    Also Chrome's code-sign clones ($TMPDIR/../X) idle 1 h while Chrome is not running, and,
                    under sweep_urgent_free_gb, the clang module cache ($TMPDIR/../C/clang/ModuleCache) idle
                    2 h while no compiler runs
+- headless profiles  ~/Library/Caches/Google/Chrome-headless/scoped_dir*: the profile each headless run makes
+                   and a killed one leaves (2026-12-17: 4822 folders, 3 GB), idle 1 day
+- test reports     ~/.maestro/tests/<date>_<time> idle >= sweep_log_days (14); 3 days under
+                   sweep_urgent_free_gb
 - package caches   `uv cache prune`, `pnpm store prune`, `npm cache verify`, each its own tool; under
                    sweep_critical_free_gb (10) free, `npm cache clean --force` and `deno clean` instead
 - docker           dangling images and build cache older than sweep_docker_days (7), and — for
@@ -57,7 +69,8 @@ one's size is counted in full and frees almost nothing (2026-12-01: "removed 46.
 Under sweep_critical_free_gb the caches go whole: the next install or `docker pull` downloads again,
 which beats a full disk (2026-10-27: 3.6 GB free, and the hourly sweeps had freed nothing for a day).
 
-Never touched: agent transcripts, the Trash, iOS runtimes, model caches, Docker volumes, worktrees.
+Never touched: agent transcripts, the Trash, iOS runtimes, model caches, Docker volumes, worktrees
+(only the build output inside them, see repo builds).
 `--dry` removes and runs nothing. When `ps` cannot list processes, nothing that needs "no process
 uses it" is removed. One sweep runs at a time. The log is ~/Library/Logs/teyla-sweep.log.
 """
@@ -101,6 +114,8 @@ UPLOAD_TMP_NAME = re.compile(r"testflight-(smoke-)?[a-z0-9_]{8}")
 SECRET_SUFFIXES = (".pem", ".key", ".p8", ".p12")
 LSOF_TIMEOUT_S = 120
 SPM_CLONES = ("checkouts", "repositories")
+# The folders SwiftPM keeps its clones in: Xcode's, `swift build`'s, and the language server's inside that.
+SPM_HOMES = ("SourcePackages", ".build", "index-build")
 PYTEST_RUN = re.compile(r"pytest-(\d+)")
 PYTEST_KEEP = 3   # pytest's own tmp_path_retention_count: the newest runs stay
 # A compiler that may be reading the clang module cache right now.
@@ -113,7 +128,8 @@ def settings(cfg: dict | None = None) -> dict:
             "urgent_free_gb": ci(cfg, "sweep_urgent_free_gb", 20), "sim_days": ci(cfg, "sweep_sim_days", 7),
             "critical_free_gb": ci(cfg, "sweep_critical_free_gb", 10),
             "app_cache_days": ci(cfg, "sweep_app_cache_days", 7),
-            "derived_days": ci(cfg, "sweep_derived_days", 14), "codex_days": ci(cfg, "sweep_codex_days", 2),
+            "derived_days": ci(cfg, "sweep_derived_days", 14), "build_days": ci(cfg, "sweep_build_days", 2),
+            "codex_days": ci(cfg, "sweep_codex_days", 2),
             "grok_days": ci(cfg, "sweep_grok_days", 14), "log_days": ci(cfg, "sweep_log_days", 14),
             "docker_days": ci(cfg, "sweep_docker_days", 7), "log_max_mb": ci(cfg, "sweep_log_max_mb", 50),
             "log_glob": storage.conf_str(cfg, "sweep_log_glob", "*.log") or "*.log",
@@ -293,16 +309,16 @@ def only_has(d, allowed) -> bool:
 
 def _spm_clone(dirpath: str, name: str) -> bool:
     """`dirpath/name` is where SwiftPM keeps its own clones: checkouts/ (working trees) or
-    repositories/ (bare mirrors) in a SourcePackages folder. `_edited_packages` vouches for them."""
-    return name in SPM_CLONES and os.path.basename(dirpath) == "SourcePackages"
+    repositories/ (bare mirrors) in one of SPM_HOMES. `_edited_packages` vouches for them."""
+    return name in SPM_CLONES and os.path.basename(dirpath) in SPM_HOMES
 
 
 def _tracked_package_file(ctx: Ctx, path: str) -> bool:
-    """`path` is in SourcePackages/checkouts/<package> and that package's own git tracks it. A file
+    """`path` is in <one of SPM_HOMES>/checkouts/<package> and that package's own git tracks it. A file
     in a submodule, untracked or ignored is not: `ls-files --error-unmatch` fails for each."""
     parts = pathlib.PurePath(path).parts
     for i in range(len(parts) - 3):
-        if parts[i] == "SourcePackages" and parts[i + 1] == "checkouts":
+        if parts[i] in SPM_HOMES and parts[i + 1] == "checkouts":
             pkg = pathlib.Path(*parts[:i + 3])
             if pkg.is_symlink() or not (pkg / ".git").exists():
                 return False
@@ -316,8 +332,11 @@ def in_checkout(d, parts) -> bool:
     """A .git in `d` or any directory above it, or anywhere inside any of `parts` outside SwiftPM's
     own clones (2026-11-06: every temp DerivedData with Swift packages stayed, 8.5 GB of it)."""
     p = pathlib.Path(d)
-    if any((x / ".git").exists() for x in (p, *p.parents)):
-        return True
+    return any((x / ".git").exists() for x in (p, *p.parents)) or _holds_checkout(parts)
+
+
+def _holds_checkout(parts) -> bool:
+    """A .git anywhere inside any of `parts` outside SwiftPM's own clones."""
     for part in parts:
         for dirpath, dirnames, filenames in os.walk(part):
             if ".git" in dirnames or ".git" in filenames:
@@ -464,16 +483,14 @@ def _open_files(ctx: Ctx, d) -> bool:
 
 
 def _edited_packages(ctx: Ctx, tree) -> bool:
-    """A SwiftPM checkout in a SourcePackages folder anywhere under `tree` has changes git reports,
-    is not a git checkout at all, or git cannot tell."""
+    """A SwiftPM checkout in one of SPM_HOMES anywhere under `tree` has changes git reports, is not a
+    git checkout at all, or git cannot tell."""
     for dirpath, dirnames, _ in os.walk(tree):
-        if os.path.basename(dirpath) == "SourcePackages":
-            if _edited_checkouts(ctx, pathlib.Path(dirpath).parent, strict=True):
-                return True
-            dirnames[:] = []
-        else:
-            dirnames[:] = [n for n in dirnames if n not in (".git", "node_modules")
-                           and not os.path.islink(os.path.join(dirpath, n))]
+        home = os.path.basename(dirpath) in SPM_HOMES
+        if home and _edited_checkouts(ctx, pathlib.Path(dirpath), strict=True):
+            return True
+        dirnames[:] = [n for n in dirnames if n not in (".git", "node_modules") and not (home and n in SPM_CLONES)
+                       and not os.path.islink(os.path.join(dirpath, n))]
     return False
 
 
@@ -689,11 +706,31 @@ def simulators(ctx: Ctx) -> Result:
 
 # --- Xcode DerivedData ----------------------------------------------------------------------
 
-def _edited_checkouts(ctx: Ctx, d: pathlib.Path, strict: bool = False) -> bool:
-    """A Swift package checkout under `d` has uncommitted changes, or git cannot tell. `strict` (the
+def _own_work(ctx: Ctx, clone: pathlib.Path) -> bool:
+    """`clone` holds a stash or a commit only it has, which `git status` is silent on. SwiftPM clones each
+    package from a mirror on this disk: every commit a branch, a tag or HEAD names must be in that mirror,
+    and HEAD's history must be what SwiftPM does (clone, checkout, reset). Anything git cannot answer is work."""
+    def ask(*args, at=clone) -> str | None:
+        rc, out = ctx.run(["git", "-C", str(at), *args], 60)
+        return out.strip() if rc == 0 else None
+
+    if ask("for-each-ref", "refs/stash") != "":
+        return True
+    steps = (ask("log", "-g", "--format=%gs", "HEAD") or "").splitlines()
+    if not steps or not all(x.startswith(("clone:", "checkout:", "reset:")) for x in steps):
+        return True
+    mirror, head = ask("config", "remote.origin.url"), ask("rev-parse", "HEAD")
+    refs = ask("for-each-ref", "--format=%(objectname)", "refs/heads", "refs/tags")
+    if not mirror or not os.path.isabs(mirror) or not os.path.isdir(mirror) or not head or refs is None:
+        return True
+    return ask("rev-list", "--no-walk", "--quiet", head, *refs.split(), at=pathlib.Path(mirror)) is None
+
+
+def _edited_checkouts(ctx: Ctx, home: pathlib.Path, strict: bool = False) -> bool:
+    """A Swift package checkout in `home` (one of SPM_HOMES) has uncommitted changes, or git cannot tell. `strict` (the
     temp sweeps, which skip the key-file check inside the clones): an entry in checkouts/ that is not a
     git checkout, or any file git ignores, counts as changed too, so a key file a .gitignore hides stays."""
-    checkouts = d / "SourcePackages" / "checkouts"
+    checkouts = home / "checkouts"
     if not checkouts.is_dir():
         return False
     for c in checkouts.iterdir():
@@ -706,6 +743,8 @@ def _edited_checkouts(ctx: Ctx, d: pathlib.Path, strict: bool = False) -> bool:
                            "--untracked-files=all", "--ignore-submodules=none",
                            *(["--ignored=matching"] if strict else [])], 60)
         if rc != 0 or out.strip():
+            return True
+        if strict and _own_work(ctx, c):
             return True
     return False
 
@@ -729,7 +768,7 @@ def derived_data(ctx: Ctx) -> Result:
         # info.plist alone is not enough: a file written anywhere inside keeps the folder.
         if (ctx.now - storage.newest_mtime(d, limit=ctx.now - ctx.cfg["derived_days"] * 86400)) / 86400 < ctx.cfg["derived_days"]:
             continue
-        if _edited_checkouts(ctx, d):
+        if _edited_checkouts(ctx, d / "SourcePackages"):
             r.lines.append(f"kept DerivedData {d.name}: a package checkout has uncommitted changes")
             continue
         size = ctx.size(d)
@@ -739,6 +778,178 @@ def derived_data(ctx: Ctx) -> Result:
             r.lines.append(f"{_verb(ctx, 'removed', 'would remove')} DerivedData {d.name} ({_fmt(size)})")
         else:
             r.lines.append(f"could not remove DerivedData {d.name}")
+    return r
+
+
+# --- repo builds ----------------------------------------------------------------------------
+
+BUILD_DEPTH = 5   # <repo>/apps/mac/build/DerivedData-release is 4 levels down
+# A rebuild is not the same file as one that shipped, so one of these keeps the whole folder. Every
+# release build writes a .dSYM: those stay where they are and the rest goes (`_symbols`).
+KEPT_PRODUCTS = tuple(x for x in storage.SHIPPED_SUFFIXES if x != ".dSYM")
+BIN_DIRS = (".local/bin", "bin", ".bun/bin", "/usr/local/bin", "/opt/homebrew/bin")
+
+
+def _checkouts(ctx: Ctx) -> list[pathlib.Path]:
+    """Every repo under code_root, the ops root, and their linked worktrees."""
+    cfg = ctx.raw_cfg if ctx.raw_cfg and "code_root" in ctx.raw_cfg else config.load()
+    found = []
+    for repo in storage.repos(config.code_root(cfg), [config.ops_root(cfg)]):
+        found.append(repo)
+        rc, out = storage._git(repo, "worktree", "list", "--porcelain")
+        if rc == 0:
+            found += [pathlib.Path(w["worktree"]) for w in storage._parse_worktrees(out)[1:] if w.get("worktree")]
+    return [d for d in dict.fromkeys(found) if d.is_dir()]
+
+
+def _swiftpm_wrote(d: pathlib.Path) -> bool:
+    """`d` holds the state file every `swift build` writes; a `.build` of another tool does not."""
+    try:
+        state = json.loads((d / "workspace-state.json").read_text())
+    except (OSError, ValueError):
+        return False
+    found = state.get("object") if isinstance(state, dict) and "version" in state else None
+    return isinstance(found, dict) and all(isinstance(found.get(k), list) for k in ("artifacts", "dependencies"))
+
+
+def _has_mount(ctx: Ctx, d) -> bool:
+    """`d` is a mount point or holds one, as of now."""
+    return ctx.mount_point(d) or any(
+        not os.path.islink(os.path.join(dirpath, n)) and ctx.mount_point(os.path.join(dirpath, n))
+        for dirpath, dirnames, _ in os.walk(d) for n in dirnames)
+
+
+def _symbols(parts) -> list[pathlib.Path]:
+    """The *.dSYM bundles in `parts`, outside SwiftPM's clones."""
+    found = []
+    for part in parts:
+        for dirpath, dirnames, _ in os.walk(part):
+            found += [pathlib.Path(dirpath, n) for n in dirnames if n.endswith(".dSYM")]
+            dirnames[:] = [n for n in dirnames if not n.endswith(".dSYM") and not _spm_clone(dirpath, n)]
+    return found
+
+
+def _around(part: pathlib.Path, kept: list[pathlib.Path]) -> list[pathlib.Path]:
+    """What to remove so that everything in `part` goes except `kept` and the folders leading to it."""
+    if part in kept:
+        return []
+    if part.is_symlink() or not any(part in k.parents for k in kept):
+        return [part]
+    return [x for child in sorted(part.iterdir()) for x in _around(child, kept)]
+
+
+def _build_dirs(checkout: pathlib.Path) -> list[tuple[pathlib.Path, list[pathlib.Path]]]:
+    """(folder, what may go) for each SwiftPM `.build` and DerivedData-shaped folder in `checkout`. A
+    nested repo or worktree is not entered: it is judged as its own checkout, or not at all."""
+    found, base = [], len(checkout.parts)
+    for dirpath, dirnames, _ in os.walk(checkout):
+        here, keep = pathlib.Path(dirpath), []
+        for n in dirnames:
+            d = here / n
+            if n in (".git", ".claude", ".worktrees") or n in storage.DEPENDENCIES:
+                continue
+            if d.is_symlink() or (d / ".git").exists():
+                continue
+            build = d / "Build"
+            if ((build / "Intermediates.noindex").is_dir() or (build / "Products").is_dir()) and any(
+                    os.path.lexists(d / x) for x in DD_SIBLINGS):
+                found.append((d, [d / x for x in DD_PARTS if os.path.lexists(d / x)]))
+            elif n == ".build":
+                if _swiftpm_wrote(d):
+                    found.append((d, [d]))
+            elif len(d.parts) - base < BUILD_DEPTH:
+                keep.append(n)
+        dirnames[:] = keep
+    return found
+
+
+def _bin_targets(ctx: Ctx) -> list[str]:
+    """Where the links in the usual bin folders point: a tool run from a build folder."""
+    found = []
+    for b in BIN_DIRS:
+        with contextlib.suppress(OSError):
+            found += [os.path.realpath(x) for x in (ctx.home / b).iterdir() if x.is_symlink()]
+    return found
+
+
+def _holds_product(parts) -> bool:
+    """An archive or installer anywhere in `parts`, outside SwiftPM's clones."""
+    for part in parts:
+        for dirpath, dirnames, filenames in os.walk(part):
+            if any(n.endswith(KEPT_PRODUCTS) for n in dirnames + filenames):
+                return True
+            dirnames[:] = [n for n in dirnames if not _spm_clone(dirpath, n)]
+    return False
+
+
+def repo_builds(ctx: Ctx) -> Result:
+    r = Result("repo builds")
+    if ctx.free >= ctx.cfg["urgent_free_gb"] * GIB:
+        return r
+    launched, bins, minutes = storage.launch_references(), _bin_targets(ctx), ctx.cfg["build_days"] * 1440
+
+    def why_kept(checkout, d, parts) -> str:
+        rel = str(d.relative_to(checkout))
+        # A routine may run a tool out of its repo's `.build`; nothing runs out of DerivedData by itself.
+        owner = checkout if d.name == ".build" else d
+        if any(storage._names(launched, p) for p in {str(owner), os.path.realpath(owner)}):
+            return "a LaunchAgent or Teyla wrapper names it"
+        # A job that starts in the repo may name the folder relative to it.
+        if rel in launched and storage._names(launched, str(checkout)):
+            return "a LaunchAgent or Teyla wrapper names it"
+        real = os.path.realpath(d) + os.sep
+        if any(b.startswith(real) for b in bins):
+            return "a link in a bin folder points into it"
+        if storage._git(checkout, "check-ignore", "-q", rel)[0] != 0:
+            return "git does not ignore it"
+        rc, tracked = storage._git(checkout, "ls-files", "--", rel)
+        if rc != 0 or tracked.strip():
+            return "git tracks files in it"
+        if _holds_checkout(parts):
+            return "it holds a git checkout"
+        if _holds_product(parts):
+            return "it holds an archive or installer"
+        if any(ctx.mount_point(p) for p in parts):
+            return "it holds a mount point"
+        why = next(filter(None, (_holds_keys_or_mount(ctx, p) for p in parts if p.is_dir())), "")
+        if why:
+            return why
+        if any(_edited_packages(ctx, p) for p in parts if p.is_dir()):
+            return "a Swift package checkout in it has changes, or git cannot tell"
+        return "a process has files in it open" if _open_files(ctx, d) else ""
+
+    for checkout in _checkouts(ctx):
+        for d, parts in _build_dirs(checkout):
+            if ctx.mount_point(d) or not idle(ctx, d, minutes):
+                continue
+            label = f"build output {d}"
+            try:
+                kept = _symbols(parts)
+                going = [x for p in parts for x in _around(p, kept)]
+            except OSError:
+                continue   # something else is removing it right now
+            if not going:
+                continue   # an earlier sweep left only the debug symbols
+            # Measure first, it takes seconds: the checks then stand right before the removal.
+            size = ctx.size(*going)
+            why = why_kept(checkout, d, parts)
+            if why:
+                if ctx.dry:
+                    r.lines.append(f"kept {label}: {why}")
+                continue
+            if not ctx.dry and _open_files(ctx, d):
+                continue
+            if not idle(ctx, d, minutes) or any(_has_mount(ctx, p) for p in [d, *parts]):
+                continue
+            if not ctx.dry and not all([_rm(p) for p in going]):
+                r.lines.append(f"could not remove all of {label}")
+                continue
+            if not ctx.dry:
+                with contextlib.suppress(OSError):
+                    d.rmdir()   # gone only if Xcode's parts were all it held
+            r.bytes += size
+            r.items += 1
+            r.lines.append(f"{_verb(ctx, 'removed', 'would remove')} {label} ({_fmt(size)})")
     return r
 
 
@@ -796,6 +1007,9 @@ def _app_cache_dirs(ctx: Ctx) -> list[tuple[str, pathlib.Path]]:
         d = user / "T" / "DockerDesktopUpdates"
         if d.is_dir() and not d.is_symlink():
             found.append(("Docker Desktop update download", d))
+    d = ctx.home / "Library" / "Application Support" / "com.docker.install" / "in_progress"
+    if d.is_dir() and not d.is_symlink():
+        found.append(("Docker Desktop update download", d))
     caches = ctx.home / "Library" / "Caches"
     if not caches.is_dir():
         return found
@@ -873,6 +1087,48 @@ def app_caches(ctx: Ctx) -> Result:
         else:
             r.lines.append(f"could not remove {label}")
     return r
+
+
+# --- folders a tool leaves by the hundred -----------------------------------------------------
+
+MAESTRO_RUN = re.compile(r"\d{4}-\d{2}-\d{2}_\d{6}")
+URGENT_REPORT_DAYS = 3
+
+
+def _leftover_runs(ctx: Ctx, name: str, what: str, root: pathlib.Path, matches: Callable, minutes: float) -> Result:
+    """The idle folders directly in `root` whose name `matches`, removed as one log line."""
+    r = Result(name)
+    if root.is_symlink() or not root.is_dir():
+        return r
+    old = [d for d in sorted(root.iterdir())
+           if matches(d.name) and not d.is_symlink() and d.is_dir() and idle(ctx, d, minutes)
+           and not _holds_keys_or_mount(ctx, d)]
+    for d in old:
+        size = ctx.size(d)
+        if _has_mount(ctx, d):   # right before the removal: measuring the others took a while
+            continue
+        if ctx.dry or _rm(d):
+            r.bytes += size
+            r.items += 1
+    if r.items:
+        r.lines.append(f"{_verb(ctx, 'removed', 'would remove')} {r.items} {what} ({_fmt(r.bytes)})")
+    if r.items < len(old):
+        r.lines.append(f"could not remove {len(old) - r.items} {what}")
+    return r
+
+
+def headless_profiles(ctx: Ctx) -> Result:
+    return _leftover_runs(ctx, "headless profiles", "headless Chrome profiles",
+                          ctx.home / "Library" / "Caches" / "Google" / "Chrome-headless",
+                          lambda n: n.startswith("scoped_dir"), 1440)
+
+
+def test_reports(ctx: Ctx) -> Result:
+    days = ctx.cfg["log_days"]
+    if ctx.free < ctx.cfg["urgent_free_gb"] * GIB:
+        days = min(days, URGENT_REPORT_DAYS)
+    return _leftover_runs(ctx, "test reports", "Maestro test reports", ctx.home / ".maestro" / "tests",
+                          MAESTRO_RUN.fullmatch, days * 1440)
 
 
 # --- package caches -------------------------------------------------------------------------
@@ -1207,7 +1463,9 @@ def routine_logs(ctx: Ctx) -> Result:
 CATEGORIES = (("temp dirs", temp_dirs, True), ("temp builds", temp_builds, True),
               ("instruments traces", instruments_traces, True), ("release leftovers", release_leftovers, True),
               ("simulators", simulators, False), ("DerivedData", derived_data, False),
+              ("repo builds", repo_builds, False),
               ("codex runtimes", codex_runtimes, False), ("app caches", app_caches, False),
+              ("headless profiles", headless_profiles, False), ("test reports", test_reports, False),
               ("package caches", package_caches, False),
               ("docker", docker, False), ("grok sessions", grok_sessions, False),
               ("claude cli logs", claude_logs, False), ("routine logs", routine_logs, False))
