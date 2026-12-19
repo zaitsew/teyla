@@ -155,10 +155,11 @@ teyla uninstall --dry      # list what Teyla would remove: links, hooks, jobs
 teyla uninstall && uv tool uninstall teyla
 ```
 
----
-
-## Easter egg
+<details>
+<summary>🎄</summary>
 
 <img src=".github/egg/xmas.svg" width="100%" alt="16:45. Load OK. Nine reindeer, one queue.">
+
+</details>
 
 <!-- teyla:reviewed 2026-11-23 -->
