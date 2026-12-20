@@ -73,8 +73,9 @@ def test_the_readme_stays_short_and_opens_with_the_promise():
     lines = README.splitlines()
     # Words, not lines, are what a reader pays for: the commands sit in bullets and two tables since 0.53.0,
     # which costs lines and saves reading. The pack table takes 12 lines, the product table 8.
-    # The Easter egg at the end is folded under a tree: <details>, its summary and the blank lines take 6 more lines.
-    assert len(lines) <= 165 and len(README.split()) <= 2104
+    # The Easter egg at the end is folded under a tree and a short title: <details>, its summary and the blank
+    # lines take 6 more lines, the title 8 words.
+    assert len(lines) <= 165 and len(README.split()) <= 2108
     assert "brand/lockup.svg" in README and "brand/lockup-dark.svg" in README and "prefers-color-scheme: dark" in README
     hero = "\n".join(lines[:16])   # the first picture is the Mac app's Today, in both appearances
     assert "docs/img/mac/today-light.png" in hero and "docs/img/mac/today-dark.png" in hero
@@ -87,7 +88,7 @@ def test_the_readme_has_its_parts_in_order():
     assert heads == ["Set it up with your agent", "Or by hand", "Pick your packs", "Cost and waste", "What waits on you",
                      "Your products", "Design and taste", "Go-to-market", "One policy for every agent",
                      "The Mac and iPhone apps", "Privacy", "Undo and uninstall"]
-    assert "<summary>🎄</summary>" in README   # the Easter egg stays folded, with no heading of its own
+    assert "<summary>🎄 <b>16:45. Who is holding all nine slots?</b></summary>" in README   # folded: a title, not a heading
 
 
 def test_the_readme_gives_a_stranger_one_line_to_paste_and_one_install_command():

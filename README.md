@@ -156,7 +156,7 @@ teyla uninstall && uv tool uninstall teyla
 ```
 
 <details>
-<summary>🎄</summary>
+<summary>🎄 <b>16:45. Who is holding all nine slots?</b></summary>
 
 <img src=".github/egg/xmas.svg" width="100%" alt="16:45. Load OK. Nine reindeer, one queue.">
 
